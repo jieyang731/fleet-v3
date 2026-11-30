@@ -16,26 +16,57 @@ const toolOutcomeSchema = z.object({
   isError: z.boolean(),
   durationMs: z.number().optional(),
 });
-const assistantUpdateSchema = z.object({
-  type: z.enum([
-    "text_start",
-    "text_delta",
-    "text_end",
-    "thinking_start",
-    "thinking_delta",
-    "thinking_end",
-    "toolcall_start",
-    "toolcall_delta",
-    "toolcall_end",
-  ]),
-});
+const toolCallSchema = z
+  .object({
+    type: z.literal("toolCall"),
+    id: z.string(),
+    name: z.string(),
+    arguments: toolArgumentsSchema,
+  })
+  .catchall(z.unknown());
+const blockUpdateSchema = z.object({ contentIndex: z.int().nonnegative() });
+const assistantUpdateSchema = z.discriminatedUnion("type", [
+  blockUpdateSchema.extend({ type: z.literal("text_start") }),
+  blockUpdateSchema.extend({ type: z.literal("thinking_start") }),
+  blockUpdateSchema.extend({
+    type: z.literal("toolcall_start"),
+    id: z.string(),
+    toolName: z.string(),
+  }),
+  blockUpdateSchema.extend({ type: z.literal("text_delta"), delta: z.string() }),
+  blockUpdateSchema.extend({ type: z.literal("thinking_delta"), delta: z.string() }),
+  blockUpdateSchema.extend({ type: z.literal("toolcall_delta"), delta: z.string() }),
+  blockUpdateSchema.extend({ type: z.literal("text_end"), content: z.string() }),
+  blockUpdateSchema.extend({ type: z.literal("thinking_end"), content: z.string() }),
+  blockUpdateSchema.extend({ type: z.literal("toolcall_end"), toolCall: toolCallSchema }),
+]);
+const assistantBlockSchema = z
+  .object({
+    type: z.enum(["text", "thinking", "toolCall"]),
+  })
+  .catchall(z.unknown());
+const assistantContentSchema = z.array(assistantBlockSchema);
+const promptContentSchema = z.tuple([
+  z.object({
+    type: z.literal("text"),
+    text: z.string(),
+  }),
+]);
 const extension = fileURLToPath(new URL("pi-turn-extension.ts", import.meta.url));
 
 interface ToolCall {
   readonly name: string;
   readonly args: z.infer<typeof toolArgumentsSchema>;
+  readonly index: number;
   result?: z.infer<typeof toolResultSchema> & z.infer<typeof toolOutcomeSchema>;
   state: "requested" | "running" | "ended" | "reported";
+}
+
+interface StreamBlock {
+  readonly kind: string;
+  readonly id?: string;
+  readonly name?: string;
+  completed?: string | z.infer<typeof toolCallSchema>;
 }
 
 interface AssistantReply {
@@ -51,6 +82,7 @@ interface Turn {
   readonly reject: (error: Error) => void;
   readonly timer: NodeJS.Timeout;
   readonly messages: z.infer<typeof messageSchema>[];
+  readonly stream: Map<number, StreamBlock>;
   turnAssistant?: z.infer<typeof messageSchema>;
   turnResults: z.infer<typeof messageSchema>[];
   accepted: boolean;
@@ -71,18 +103,77 @@ export interface PiTurnOptions {
 }
 
 function matchesPrompt(content: unknown, prompt: string): boolean {
-  if (typeof content === "string") return content === prompt;
-  const blocks = z
-    .array(z.object({ type: z.literal("text"), text: z.string() }))
-    .safeParse(content);
-  return blocks.success && blocks.data.length === 1 && blocks.data[0]?.text === prompt;
+  const blocks = promptContentSchema.safeParse(content);
+  return blocks.success && blocks.data[0].text === prompt;
 }
 
-function assistantReply(message: z.infer<typeof messageSchema>): AssistantReply {
+function assistantUpdate(stream: Turn["stream"], value: unknown): void {
+  const update = assistantUpdateSchema.parse(value);
+  const index = update.contentIndex;
+  const kind = update.type.slice(0, update.type.indexOf("_"));
+  const starts = update.type.endsWith("_start");
+  const block = stream.get(index);
+  if (starts && block === undefined) {
+    stream.set(
+      index,
+      update.type === "toolcall_start" ? { kind, id: update.id, name: update.toolName } : { kind },
+    );
+    return;
+  }
+  if (block === undefined || block.kind !== kind || block.completed !== undefined || starts)
+    throw new Error("unexpected assistant block update");
+  if (update.type === "text_end" || update.type === "thinking_end") {
+    block.completed = update.content;
+  } else if (update.type === "toolcall_end") {
+    const call = update.toolCall;
+    if (
+      (block.id !== undefined && block.id !== "" && block.id !== call.id) ||
+      (block.name !== undefined && block.name !== "" && block.name !== call.name)
+    )
+      throw new Error("assistant tool call identity changed");
+    block.completed = call;
+  }
+}
+
+function validateAssistantContent(
+  stream: Turn["stream"],
+  initial: z.infer<typeof assistantContentSchema>,
+  final: z.infer<typeof assistantContentSchema>,
+  successful: boolean,
+): void {
+  for (const [index, block] of stream) {
+    if (block.completed === undefined && !successful) continue;
+    const content = final[index];
+    const matches =
+      content?.type === "toolCall"
+        ? isDeepStrictEqual(content, block.completed)
+        : content !== undefined &&
+          content.type === block.kind &&
+          block.completed !== undefined &&
+          content[content.type] === block.completed;
+    if (!matches) throw new Error("assistant block content mismatch");
+  }
+  if (successful) {
+    for (let index = 0; index < Math.max(initial.length, final.length); index++) {
+      if (!stream.has(index) && !isDeepStrictEqual(final[index], initial[index]))
+        throw new Error("unreported assistant block");
+    }
+  }
+}
+
+function assistantReply(
+  turn: Turn,
+  open: z.infer<typeof messageSchema>,
+  message: z.infer<typeof messageSchema>,
+): AssistantReply {
   const reason = z.string().parse(message.stopReason);
-  const blocks = z
-    .array(z.object({ type: z.enum(["text", "thinking", "toolCall"]) }).catchall(z.unknown()))
-    .parse(message.content);
+  const blocks = assistantContentSchema.parse(message.content);
+  validateAssistantContent(
+    turn.stream,
+    assistantContentSchema.parse(open.content),
+    blocks,
+    reason === "stop" || reason === "toolUse",
+  );
   const text = blocks
     .filter((block) => block.type === "text")
     .map((block) => z.string().parse(block.text))
@@ -90,11 +181,9 @@ function assistantReply(message: z.infer<typeof messageSchema>): AssistantReply 
   const tools = new Map<string, ToolCall>();
   for (const block of blocks) {
     if (block.type !== "toolCall") continue;
-    const { id, name, arguments: args } = z
-      .object({ id: z.string(), name: z.string(), arguments: toolArgumentsSchema })
-      .parse(block);
+    const { id, name, arguments: args } = toolCallSchema.parse(block);
     if (tools.has(id)) throw new Error("duplicate tool call");
-    tools.set(id, { name, args, state: "requested" });
+    tools.set(id, { name, args, index: tools.size, state: "requested" });
   }
   if ((reason === "toolUse") !== tools.size > 0) throw new Error("unexpected tool calls");
   return { text, reason, tools };
@@ -219,6 +308,7 @@ export class PiTurnExecutor {
         reject,
         timer,
         messages: [],
+        stream: new Map(),
         turnResults: [],
         accepted: false,
         started: false,
@@ -284,14 +374,15 @@ export class PiTurnExecutor {
     if (event.type === "message_start" && open === undefined) {
       PiTurnExecutor.startMessage(turn, messageSchema.parse(event.message));
     } else if (event.type === "message_update" && open?.role === "assistant") {
-      assistantUpdateSchema.parse(event.assistantMessageEvent);
+      assistantUpdate(turn.stream, event.assistantMessageEvent);
     } else if (event.type === "message_end" && open !== undefined) {
       const message = messageSchema.parse(event.message);
       if (message.role !== open.role) throw new Error("message role changed");
       if (message.role !== "assistant" && !isDeepStrictEqual(message, open))
         throw new Error(`${message.role} message changed`);
       if (message.role === "assistant") {
-        turn.lastAssistant = assistantReply(message);
+        turn.lastAssistant = assistantReply(turn, open, message);
+        turn.stream.clear();
         turn.turnAssistant = message;
       }
       if (message.role === "toolResult") {
@@ -318,11 +409,13 @@ export class PiTurnExecutor {
     } else if (message.role === "toolResult") {
       const call = toolCall(turn.lastAssistant?.tools, message);
       if (call.state !== "ended") throw new Error("unexpected tool result");
+      if (call.index !== turn.turnResults.length) throw new Error("tool result out of call order");
       const result = {
         ...toolResultSchema.parse(message),
         ...toolOutcomeSchema.parse(message),
       };
-      if (!isDeepStrictEqual(result, call.result)) throw new Error("tool execution result mismatch");
+      if (!isDeepStrictEqual(result, call.result))
+        throw new Error("tool execution result mismatch");
     } else if (message.role === "system" && turn.userSeen) {
       throw new Error("unexpected system message");
     }
