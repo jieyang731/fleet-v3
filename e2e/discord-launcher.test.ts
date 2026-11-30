@@ -54,6 +54,7 @@ void test("Discord launcher isolates configuration from a child and runs one aut
       request.on("end", () => {
         sent = JSON.parse(body) as unknown;
         response.end(JSON.stringify({ id: "13", channel_id: "100" }));
+        if (message === "idle exit") writeFileSync(join(directory, "exit"), "");
         if (stopAfterSend)
           setTimeout(() => {
             abort.abort();
@@ -160,7 +161,7 @@ void test("Discord launcher isolates configuration from a child and runs one aut
       for (const scenario of ["idle exit", "exit", "test-secret"]) {
         message = scenario;
         sent = undefined;
-        const stateDirectory = join(directory, scenario);
+        const stateDirectory = join(directory, `state-${scenario}`);
         await assert.rejects(
           launchDiscordBridge({
             configPath,
