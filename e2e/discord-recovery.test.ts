@@ -13,6 +13,7 @@ void test("Discord controller retains ownership and requires recovery after a cr
   const sideEffect = join(dir, "orphan-finished");
   try {
     const initial = DiscordState.open(dir, "200:100");
+    initial.beginSession();
     const initialized = new DiscordController(
       initial,
       {
@@ -26,6 +27,7 @@ void test("Discord controller retains ownership and requires recovery after a cr
       () => Promise.reject(new Error("unexpected prompt")),
     );
     await initialized.poll();
+    initial.finishSession();
     initial.close();
 
     const controllerUrl = new URL("../src/discord/controller.ts", import.meta.url).href;
@@ -36,6 +38,7 @@ void test("Discord controller retains ownership and requires recovery after a cr
       import { DiscordState } from ${JSON.stringify(stateUrl)};
       import { DiscordController } from ${JSON.stringify(controllerUrl)};
       const state = DiscordState.open(${JSON.stringify(dir)}, '200:100');
+      state.beginSession();
       const controller = new DiscordController(state, {
         newestId: async () => '10',
         messagesAfter: async () => [{id: '11', text: 'run'}],
@@ -79,7 +82,7 @@ void test("Discord controller retains ownership and requires recovery after a cr
 
     const recovered = DiscordState.open(dir, "200:100");
     try {
-      assert.deepEqual(recovered.read(), { cursor: "11", inFlight: "11" });
+      assert.deepEqual(recovered.read(), { cursor: "11", inFlight: "11", sessionActive: true });
       const attempted: string[] = [];
       const transport = {
         newestId: () => Promise.reject(new Error("unexpected initialization")),
@@ -98,13 +101,15 @@ void test("Discord controller retains ownership and requires recovery after a cr
       for (let i = 0; i < 50 && !existsSync(sideEffect); i++) await sleep(100);
       assert.ok(existsSync(sideEffect), "the orphan can outlive its bridge owner");
       recovered.recover("11");
+      recovered.recoverSession();
+      recovered.beginSession();
       const resumed = new DiscordController(recovered, transport, (text) => {
         assert.equal(text, "next");
         return Promise.resolve("reply");
       });
       await resumed.poll();
       assert.deepEqual(attempted, ["11", "reply"]);
-      assert.deepEqual(recovered.read(), { cursor: "12", inFlight: null });
+      assert.deepEqual(recovered.read(), { cursor: "12", inFlight: null, sessionActive: true });
       let rejectTurn: ((error: Error) => void) | undefined;
       const failing = new DiscordController(
         recovered,
@@ -123,7 +128,7 @@ void test("Discord controller retains ownership and requires recovery after a cr
       assert.ok(rejectTurn !== undefined);
       rejectTurn(new Error("ambiguous Pi exit"));
       await assert.rejects(turn, /ambiguous Pi exit/u);
-      assert.deepEqual(recovered.read(), { cursor: "13", inFlight: "13" });
+      assert.deepEqual(recovered.read(), { cursor: "13", inFlight: "13", sessionActive: true });
       await assert.rejects(failing.poll(), /not available/u);
     } finally {
       recovered.close();

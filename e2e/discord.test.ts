@@ -206,6 +206,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
     const state = DiscordState.open(directory, "200:100");
     try {
       state.initialize("8");
+      state.beginSession();
       const prompts: string[] = [];
       const controller = new DiscordController(state, discord, (prompt) => {
         prompts.push(prompt);
@@ -214,7 +215,8 @@ void test("Discord transport validates the channel, filters inbound messages, an
       await controller.poll();
       assert.deepEqual(prompts, ["  hello\n", " reply "]);
       assert.deepEqual(sent, { content: "@everyone", allowed_mentions: { parse: [] } });
-      assert.deepEqual(state.read(), { cursor: "15", inFlight: null });
+      assert.deepEqual(state.read(), { cursor: "15", inFlight: null, sessionActive: true });
+      state.finishSession();
     } finally {
       state.close();
       rmSync(directory, { recursive: true, force: true });
