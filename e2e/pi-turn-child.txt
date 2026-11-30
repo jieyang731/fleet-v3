@@ -6,6 +6,7 @@ for (const flag of ["--no-extensions", "--no-mcp", "--no-session", "--no-skills"
   if (!args.includes(flag)) process.exit(2);
 }
 assert.equal(process.env.FLEET_MATE, "1stmate");
+assert.equal(process.env.FLEET_CLAIM_TOKEN, undefined);
 process.env.BOARD_URL = "http://127.0.0.1:4100";
 const handlers = new Map();
 require(args[args.indexOf("--extension") + 1]).default({
@@ -13,9 +14,11 @@ require(args[args.indexOf("--extension") + 1]).default({
 });
 assert.deepEqual(handlers.get("cache_warming_decision")({ action: "warm" }), { action: "stop" });
 let buffer = "";
+let busy = false;
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
+  assert.equal(busy, false, "received stdin before settlement");
   buffer += chunk;
   while (buffer.includes("\n")) {
     const index = buffer.indexOf("\n");
@@ -23,7 +26,9 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(index + 1);
     if (command.message === "exit") process.exit(1);
     if (command.message === "timeout") continue;
-    emit({ type: "response", id: command.id, command: "prompt", success: true, data: { disposition: command.message === "queued" ? "queued" : "started" } });
+    const response = { type: "response", id: command.id, command: "prompt", success: true, data: { disposition: command.message === "queued" ? "queued" : "started" } };
+    const lateResponse = command.message === "second" || command.message === "trailing after response";
+    if (!lateResponse) emit(response);
     if (command.message === "queued") continue;
     emit({ type: "agent_start" });
     emit({ type: "turn_start" });
@@ -31,16 +36,22 @@ process.stdin.on("data", (chunk) => {
     emit({ type: "message_start", message: user });
     emit({ type: "message_end", message: user });
     if (command.message === "unknown") { emit({ type: "surprise" }); continue; }
-    if (command.message === "tools") {
-      const intermediate = { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "intermediate" }, { type: "toolCall", id: "t", name: "read" }] };
+    if (command.message.startsWith("tools")) {
+      const intermediate = { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "intermediate" }, { type: "toolCall", id: "t", name: "read" }, { type: "toolCall", id: "u", name: "ls" }] };
       emit({ type: "message_start", message: { role: "assistant", content: [] } });
       emit({ type: "message_end", message: intermediate });
       emit({ type: "tool_execution_start", toolCallId: "t", toolName: "read" });
-      emit({ type: "tool_execution_end", toolCallId: "t", toolName: "read" });
-      const result = { role: "toolResult", content: [], toolCallId: "t" };
+      emit({ type: "tool_execution_start", toolCallId: "u", toolName: "ls" });
+      emit({ type: "tool_execution_update", toolCallId: "t", toolName: "read" });
+      emit({ type: "tool_execution_end", toolCallId: "u", toolName: "ls" });
+      emit({ type: "tool_execution_end", toolCallId: command.message === "tools wrong end" ? "other" : "t", toolName: "read" });
+      const result = { role: "toolResult", content: [], toolCallId: "t", toolName: "read" };
+      const other = { role: "toolResult", content: [], toolCallId: "u", toolName: "ls" };
       emit({ type: "message_start", message: result });
-      emit({ type: "message_end", message: result });
-      emit({ type: "turn_end", message: intermediate, toolResults: [result] });
+      emit({ type: "message_end", message: command.message === "tools wrong result" ? other : result });
+      emit({ type: "message_start", message: other });
+      emit({ type: "message_end", message: other });
+      emit({ type: "turn_end", message: intermediate, toolResults: command.message === "tools missing summary" ? [result] : [result, other] });
       emit({ type: "turn_start" });
     }
     emit({ type: "message_start", message: { role: "assistant", content: [] } });
@@ -49,7 +60,18 @@ process.stdin.on("data", (chunk) => {
     emit({ type: "message_end", message: assistant });
     emit({ type: "turn_end", message: assistant, toolResults: [] });
     emit({ type: "agent_end", messages: [user, assistant], willRetry: false });
-    emit({ type: "agent_settled", aborted: false });
+    const settle = () => {
+      busy = false;
+      const events = [{ type: "agent_settled", aborted: false }];
+      if (lateResponse) events.push(response);
+      if (command.message.startsWith("trailing")) events.push({ type: "surprise" });
+      process.stdout.write(events.map((event) => JSON.stringify(event) + "\n").join(""));
+    };
+    if (command.id === "1" && command.message === "first\u2028line") {
+      busy = true;
+      assert.equal(buffer, "", "received another command before settlement");
+      setTimeout(settle, 50);
+    } else settle();
   }
 });
 ' -- "$@"

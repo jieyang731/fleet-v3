@@ -8,6 +8,16 @@ const create = (timeoutMs = 1000) => new PiTurnExecutor({ cwd: process.cwd(), ex
 
 void test("Pi turns serialize on a dedicated child and fail closed on ambiguity", async () => {
   assert.throws(() => create(2_147_483_648), /timeoutMs/u);
+  const claimToken = process.env.FLEET_CLAIM_TOKEN;
+  try {
+    for (const value of ["fixture-token", ""]) {
+      process.env.FLEET_CLAIM_TOKEN = value;
+      assert.throws(() => create().close(), /FLEET_CLAIM_TOKEN/u);
+    }
+  } finally {
+    if (claimToken === undefined) delete process.env.FLEET_CLAIM_TOKEN;
+    else process.env.FLEET_CLAIM_TOKEN = claimToken;
+  }
   const executor = create();
   try {
     assert.deepEqual(
@@ -26,6 +36,11 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
     "mismatch",
     "unknown",
     "unknown update",
+    "trailing event",
+    "trailing after response",
+    "tools wrong end",
+    "tools wrong result",
+    "tools missing summary",
     "error",
     "exit",
     "timeout",
