@@ -6,6 +6,16 @@ import { z } from "zod";
 const recordSchema = z.object({ type: z.string() }).catchall(z.unknown());
 const messageSchema = z.object({ role: z.string(), content: z.unknown() }).catchall(z.unknown());
 const toolIdentitySchema = z.object({ toolCallId: z.string(), toolName: z.string() });
+const toolArgumentsSchema = z.record(z.string(), z.unknown());
+const toolResultSchema = z.object({
+  content: z.array(z.unknown()),
+  details: z.unknown().optional(),
+  usage: z.unknown().optional(),
+});
+const toolOutcomeSchema = z.object({
+  isError: z.boolean(),
+  durationMs: z.number().optional(),
+});
 const assistantUpdateSchema = z.object({
   type: z.enum([
     "text_start",
@@ -23,6 +33,8 @@ const extension = fileURLToPath(new URL("pi-turn-extension.ts", import.meta.url)
 
 interface ToolCall {
   readonly name: string;
+  readonly args: z.infer<typeof toolArgumentsSchema>;
+  result?: z.infer<typeof toolResultSchema> & z.infer<typeof toolOutcomeSchema>;
   state: "requested" | "running" | "ended" | "reported";
 }
 
@@ -47,8 +59,7 @@ interface Turn {
   ended: boolean;
   settled: boolean;
   userSeen: boolean;
-  role?: string;
-  toolResultId?: string;
+  openMessage?: z.infer<typeof messageSchema>;
   lastAssistant?: AssistantReply;
 }
 
@@ -79,9 +90,11 @@ function assistantReply(message: z.infer<typeof messageSchema>): AssistantReply 
   const tools = new Map<string, ToolCall>();
   for (const block of blocks) {
     if (block.type !== "toolCall") continue;
-    const { id, name } = z.object({ id: z.string(), name: z.string() }).parse(block);
+    const { id, name, arguments: args } = z
+      .object({ id: z.string(), name: z.string(), arguments: toolArgumentsSchema })
+      .parse(block);
     if (tools.has(id)) throw new Error("duplicate tool call");
-    tools.set(id, { name, state: "requested" });
+    tools.set(id, { name, args, state: "requested" });
   }
   if ((reason === "toolUse") !== tools.size > 0) throw new Error("unexpected tool calls");
   return { text, reason, tools };
@@ -267,27 +280,26 @@ export class PiTurnExecutor {
 
   private static messageEvent(turn: Turn, event: z.infer<typeof recordSchema>): void {
     if (!turn.inTurn) throw new Error("message outside turn");
-    if (event.type === "message_start" && turn.role === undefined) {
+    const open = turn.openMessage;
+    if (event.type === "message_start" && open === undefined) {
       PiTurnExecutor.startMessage(turn, messageSchema.parse(event.message));
-    } else if (event.type === "message_update" && turn.role === "assistant") {
+    } else if (event.type === "message_update" && open?.role === "assistant") {
       assistantUpdateSchema.parse(event.assistantMessageEvent);
-    } else if (event.type === "message_end" && turn.role !== undefined) {
+    } else if (event.type === "message_end" && open !== undefined) {
       const message = messageSchema.parse(event.message);
-      if (message.role !== turn.role) throw new Error("message role changed");
-      if (message.role === "user" && !matchesPrompt(message.content, turn.prompt))
-        throw new Error("prompt changed");
+      if (message.role !== open.role) throw new Error("message role changed");
+      if (message.role !== "assistant" && !isDeepStrictEqual(message, open))
+        throw new Error(`${message.role} message changed`);
       if (message.role === "assistant") {
         turn.lastAssistant = assistantReply(message);
         turn.turnAssistant = message;
       }
       if (message.role === "toolResult") {
-        if (message.toolCallId !== turn.toolResultId) throw new Error("tool result changed");
         toolCall(turn.lastAssistant?.tools, message).state = "reported";
         turn.turnResults.push(message);
-        delete turn.toolResultId;
       }
       turn.messages.push(message);
-      delete turn.role;
+      delete turn.openMessage;
     } else throw new Error(`unexpected ${event.type}`);
   }
 
@@ -304,14 +316,17 @@ export class PiTurnExecutor {
     ) {
       throw new Error("unexpected assistant message");
     } else if (message.role === "toolResult") {
-      const identity = toolIdentitySchema.parse(message);
-      if (toolCall(turn.lastAssistant?.tools, identity).state !== "ended")
-        throw new Error("unexpected tool result");
-      turn.toolResultId = identity.toolCallId;
+      const call = toolCall(turn.lastAssistant?.tools, message);
+      if (call.state !== "ended") throw new Error("unexpected tool result");
+      const result = {
+        ...toolResultSchema.parse(message),
+        ...toolOutcomeSchema.parse(message),
+      };
+      if (!isDeepStrictEqual(result, call.result)) throw new Error("tool execution result mismatch");
     } else if (message.role === "system" && turn.userSeen) {
       throw new Error("unexpected system message");
     }
-    turn.role = message.role;
+    turn.openMessage = message;
   }
 
   private static lifecycleEvent(turn: Turn, event: z.infer<typeof recordSchema>): void {
@@ -329,7 +344,7 @@ export class PiTurnExecutor {
     } else if (
       event.type === "turn_end" &&
       turn.inTurn &&
-      turn.role === undefined &&
+      turn.openMessage === undefined &&
       turn.lastAssistant !== undefined
     ) {
       if (!isDeepStrictEqual(event.message, turn.turnAssistant))
@@ -346,11 +361,20 @@ export class PiTurnExecutor {
   }
 
   private static toolEvent(turn: Turn, event: z.infer<typeof recordSchema>): void {
-    if (!turn.inTurn || turn.role !== undefined) throw new Error(`unexpected ${event.type}`);
+    if (!turn.inTurn || turn.openMessage !== undefined) throw new Error(`unexpected ${event.type}`);
     const call = toolCall(turn.lastAssistant?.tools, event);
+    if (
+      (event.type === "tool_execution_start" || event.type === "tool_execution_update") &&
+      !isDeepStrictEqual(event.args, call.args)
+    )
+      throw new Error("tool execution arguments mismatch");
     if (event.type === "tool_execution_start" && call.state === "requested") {
       call.state = "running";
     } else if (event.type === "tool_execution_end" && call.state === "running") {
+      const result = toolResultSchema
+        .extend({ content: toolResultSchema.shape.content.nullish() })
+        .parse(event.result);
+      call.result = { ...result, content: result.content ?? [], ...toolOutcomeSchema.parse(event) };
       call.state = "ended";
     } else if (event.type !== "tool_execution_update" || call.state !== "running") {
       throw new Error(`unexpected ${event.type}`);
@@ -370,10 +394,7 @@ export class PiTurnExecutor {
       if (messages.length !== turn.messages.length) throw new Error("run summary length mismatch");
       for (const [index, completed] of turn.messages.entries()) {
         const summary = messages[index];
-        if (completed.role === "user") {
-          if (summary?.role !== "user" || !matchesPrompt(summary.content, turn.prompt))
-            throw new Error("run summary prompt mismatch");
-        } else if (!isDeepStrictEqual(summary, completed)) {
+        if (!isDeepStrictEqual(summary, completed)) {
           throw new Error(`run summary ${completed.role} mismatch`);
         }
       }

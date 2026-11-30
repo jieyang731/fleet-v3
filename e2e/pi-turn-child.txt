@@ -33,24 +33,31 @@ process.stdin.on("data", (chunk) => {
     if (command.message === "queued") continue;
     emit({ type: "agent_start" });
     emit({ type: "turn_start" });
-    const user = { role: "user", content: [{ type: "text", text: command.message === "mismatch" ? "other" : command.message }] };
+    const user = { role: "user", timestamp: 1, content: command.message === "second" ? command.message : [{ type: "text", text: command.message === "mismatch" ? "other" : command.message }] };
     const messages = [user];
     emit({ type: "message_start", message: user });
-    emit({ type: "message_end", message: user });
+    emit({ type: "message_end", message: command.message === "changed user end" ? { ...user, timestamp: 2 } : user });
     if (command.message === "unknown") { emit({ type: "surprise" }); continue; }
     if (command.message.startsWith("tools")) {
       const intermediate = { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "intermediate" }, { type: "toolCall", id: "t", name: "read", arguments: { path: "one" } }, { type: "toolCall", id: "u", name: "ls", arguments: {} }] };
       emit({ type: "message_start", message: { role: "assistant", content: [] } });
       emit({ type: "message_end", message: intermediate });
-      emit({ type: "tool_execution_start", toolCallId: "t", toolName: "read" });
-      emit({ type: "tool_execution_start", toolCallId: "u", toolName: "ls" });
-      emit({ type: "tool_execution_update", toolCallId: "t", toolName: "read" });
-      emit({ type: "tool_execution_end", toolCallId: "u", toolName: "ls" });
-      emit({ type: "tool_execution_end", toolCallId: command.message === "tools wrong end" ? "other" : "t", toolName: "read" });
-      const result = { role: "toolResult", content: [{ type: "text", text: "first" }], toolCallId: "t", toolName: "read" };
-      const other = { role: "toolResult", content: [{ type: "text", text: "second" }], toolCallId: "u", toolName: "ls" };
+      emit({ type: "tool_execution_start", toolCallId: "t", toolName: "read", args: { path: command.message === "tools wrong start args" ? "other" : "one" } });
+      emit({ type: "tool_execution_start", toolCallId: "u", toolName: "ls", args: {} });
+      emit({ type: "tool_execution_update", toolCallId: "t", toolName: "read", args: { path: command.message === "tools wrong update args" ? "other" : "one" }, partialResult: { content: [] } });
+      emit({ type: "tool_execution_end", toolCallId: "u", toolName: "ls", result: { content: [{ type: "text", text: "missing tool" }] }, isError: true });
+      emit({
+        type: "tool_execution_end",
+        toolCallId: command.message === "tools wrong end" ? "other" : "t",
+        toolName: "read",
+        result: { content: [{ type: "text", text: "first" }], details: { count: 1 }, usage: { input: 1 } },
+        isError: command.message === "tools wrong execution status",
+        durationMs: 3,
+      });
+      const result = { role: "toolResult", timestamp: 2, content: [{ type: "text", text: "first" }], details: { count: 1 }, usage: { input: 1 }, isError: false, durationMs: 3, toolCallId: "t", toolName: "read" };
+      const other = { role: "toolResult", timestamp: 3, content: [{ type: "text", text: "missing tool" }], isError: true, toolCallId: "u", toolName: "ls" };
       emit({ type: "message_start", message: result });
-      emit({ type: "message_end", message: command.message === "tools wrong result" ? other : result });
+      emit({ type: "message_end", message: command.message === "tools wrong result" ? other : command.message === "tools changed result end" ? { ...result, durationMs: 4 } : result });
       emit({ type: "message_start", message: other });
       emit({ type: "message_end", message: other });
       const summaryAssistant = command.message === "tools changed arguments"
@@ -71,6 +78,12 @@ process.stdin.on("data", (chunk) => {
     emit({ type: "turn_end", message: assistant, toolResults: [] });
     if (command.message === "wrong summary prompt") {
       messages[0] = { ...user, content: "other" };
+    }
+    if (command.message === "changed user summary timestamp") {
+      messages[0] = { ...user, timestamp: 3 };
+    }
+    if (command.message === "changed user summary format") {
+      messages[0] = { ...user, content: command.message };
     }
     messages.push(command.message === "wrong summary reply"
       ? { ...assistant, content: [{ type: "text", text: "other" }] }
