@@ -7,6 +7,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
   let guild: string | undefined = "200";
   let failed = false;
   let deliveryStatus = 200;
+  let deliveryBody = JSON.stringify({ id: "13", channel_id: "100" });
   let messageRequests = 0;
   let sent: unknown;
   const server = createServer((request, response) => {
@@ -23,7 +24,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
       });
       request.on("end", () => {
         sent = JSON.parse(body) as unknown;
-        response.writeHead(deliveryStatus).end(deliveryStatus === 204 ? undefined : "{}");
+        response.writeHead(deliveryStatus).end(deliveryBody);
       });
     } else if (request.method === "GET" && request.url === "/channels/100") {
       response.end(JSON.stringify({ id: "100", guild_id: guild, type: 0 }));
@@ -68,17 +69,27 @@ void test("Discord transport validates the channel, filters inbound messages, an
     ]);
     await discord.say("@everyone");
     assert.deepEqual(sent, { content: "@everyone", allowed_mentions: { parse: [] } });
+    for (const invalidAcknowledgment of [
+      {},
+      { id: "13" },
+      { channel_id: "100" },
+      { id: "invalid", channel_id: "100" },
+      { id: "13", channel_id: "101" },
+    ]) {
+      deliveryBody = JSON.stringify(invalidAcknowledgment);
+      await assert.rejects(discord.say("invalid acknowledgment"), { name: "ZodError" });
+    }
     deliveryStatus = 204;
+    deliveryBody = "";
     await assert.rejects(discord.say("unacknowledged"), SyntaxError);
     guild = "201";
     const previousMessageRequests = messageRequests;
-    await assert.rejects(discord.validateChannel());
     await assert.rejects(discord.newestId(), /does not match configured guild and channel/u);
     await assert.rejects(discord.messagesAfter("8"), /does not match configured guild and channel/u);
     await assert.rejects(discord.say("blocked"), /does not match configured guild and channel/u);
-    assert.equal(messageRequests, previousMessageRequests);
     guild = undefined;
-    await assert.rejects(discord.validateChannel());
+    await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
+    assert.equal(messageRequests, previousMessageRequests);
     failed = true;
     await assert.rejects(discord.messagesAfter("8"), /HTTP 503/u);
   } finally {
