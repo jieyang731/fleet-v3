@@ -19,26 +19,25 @@ if (action === "prompt-complete") {
 }
 if (action === "complete") state.complete(value);
 if (action === "recover") state.recover(value);
-if (action === "hold" || action === "prompt-hold") {
-  if (action === "prompt-hold") state.advance(value, true);
-  console.log(JSON.stringify(state.read()));
-  setInterval(() => {}, 1000);
-} else {
-  console.log(JSON.stringify(state.read()));
-  state.close();
-}
+if (action === "prompt-hold") state.advance(value, true);
+console.log(JSON.stringify(state.read()));
+if (action === "prompt-hold") setInterval(() => {}, 1000);
+else state.close();
 `;
 
 void test("Discord state excludes concurrent processes and requires manual recovery after crashes", async () => {
   const root = mkdtempSync(join(tmpdir(), "fleet-discord-state-"));
   const dir = join(root, "bridge");
   const alias = join(root, "alias");
-  const run = (action: string, value = "", scope = "guild/channel", directory = dir) =>
-    spawnSync(
+  const run = (action: string, value = "", scope = "guild/channel", directory = dir) => {
+    const result = spawnSync(
       process.execPath,
       ["--no-warnings", "--input-type=module", "-e", script, directory, scope, action, value],
-      { encoding: "utf8" },
+      { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" },
     );
+    if (result.error) throw result.error;
+    return result;
+  };
   const succeeds = (action: string, value = "") => {
     const result = run(action, value);
     assert.equal(result.status, 0, result.stderr);
