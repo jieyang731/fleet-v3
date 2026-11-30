@@ -27,6 +27,26 @@ void test("Discord controller retains ownership and requires recovery after a cr
       () => Promise.reject(new Error("unexpected prompt")),
     );
     await initialized.poll();
+    let releaseHistory: ((messages: { id: string; text: string }[]) => void) | undefined;
+    const stopping = new DiscordController(
+      initial,
+      {
+        newestId: () => Promise.resolve("10"),
+        messagesAfter: () =>
+          new Promise((resolve) => {
+            releaseHistory = resolve;
+          }),
+        say: () => Promise.reject(new Error("unexpected reply")),
+      },
+      () => Promise.reject(new Error("unexpected prompt")),
+    );
+    const pending = stopping.poll();
+    await sleep(0);
+    stopping.stop();
+    assert.ok(releaseHistory !== undefined);
+    releaseHistory([{ id: "11", text: "must not run" }]);
+    await assert.rejects(pending, /controller is stopped/u);
+    assert.deepEqual(initial.read(), { cursor: "10", inFlight: null, sessionActive: true });
     initial.finishSession();
     initial.close();
 
