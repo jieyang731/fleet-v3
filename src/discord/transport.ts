@@ -1,9 +1,10 @@
 import { z } from "zod";
 
-const snowflake = z
+const cursorSchema = z
   .string()
-  .regex(/^\d{1,20}$/u)
+  .regex(/^(?:0|[1-9]\d{0,19})$/u)
   .refine((id) => id.length < 20 || id <= "18446744073709551615");
+const snowflake = cursorSchema.refine((id) => id !== "0");
 const messageSchema = z.object({
   type: z.int(),
   content: z.string(),
@@ -81,7 +82,7 @@ export class DiscordTransport {
   }
 
   public async messagesAfter(cursor: string): Promise<DiscordMessage[]> {
-    snowflake.parse(cursor);
+    cursorSchema.parse(cursor);
     const messages = z
       .array(messageSchema.extend(this.messageIdentitySchema().shape))
       .parse(await this.requestMessages(`?after=${cursor}&limit=10`));
