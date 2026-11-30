@@ -31,24 +31,29 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
   } finally {
     executor.close();
   }
-  for (const scenario of [
-    "queued",
-    "mismatch",
-    "unknown",
-    "unknown update",
-    "trailing event",
-    "trailing after response",
-    "tools wrong end",
-    "tools wrong result",
-    "tools missing summary",
-    "error",
-    "exit",
-    "timeout",
-  ]) {
+  const failures = {
+    queued: /Invalid or unexpected Pi event:[\s\S]*started/u,
+    mismatch: /unexpected user message/u,
+    unknown: /unexpected surprise/u,
+    "unknown update": /Invalid or unexpected Pi event:[\s\S]*text_delta/u,
+    "trailing event": /event outside a prompt/u,
+    "trailing after response": /event outside a prompt/u,
+    "tools wrong end": /unexpected tool identity/u,
+    "tools wrong result": /tool result changed/u,
+    "tools missing summary": /missing turn tool results/u,
+    "wrong summary prompt": /run summary prompt mismatch/u,
+    "wrong summary reply": /assistant summary mismatch/u,
+    error: /Pi did not complete successfully/u,
+    exit: /^Pi exited \(1\)$/u,
+    timeout: /^Pi prompt timed out$/u,
+  };
+  for (const [scenario, expected] of Object.entries(failures)) {
     const child = create();
     try {
-      await assert.rejects(child.prompt(scenario));
-      await assert.rejects(child.prompt("after failure"));
+      const first = await child.prompt(scenario).catch((error: unknown) => error);
+      assert.ok(first instanceof Error, `Expected ${scenario} to reject`);
+      assert.match(first.message, expected, scenario);
+      await assert.rejects(child.prompt("after failure"), (error: unknown) => error === first);
     } finally {
       child.close();
     }

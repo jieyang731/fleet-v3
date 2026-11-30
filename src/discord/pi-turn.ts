@@ -89,6 +89,24 @@ function toolCall(tools: ReadonlyMap<string, ToolCall> | undefined, identity: un
   return call;
 }
 
+function confirmAssistant(
+  message: z.infer<typeof messageSchema> | undefined,
+  expected: AssistantReply,
+): AssistantReply {
+  if (message?.role !== "assistant") throw new Error("missing assistant summary");
+  const assistant = assistantReply(message);
+  if (
+    assistant.reason !== expected.reason ||
+    assistant.text !== expected.text ||
+    assistant.tools.size !== expected.tools.size
+  )
+    throw new Error("assistant summary mismatch");
+  for (const [id, call] of expected.tools) {
+    if (assistant.tools.get(id)?.name !== call.name) throw new Error("tool call summary mismatch");
+  }
+  return assistant;
+}
+
 export class PiTurnExecutor {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly timeoutMs: number;
@@ -282,19 +300,10 @@ export class PiTurnExecutor {
       turn.role === undefined &&
       turn.lastAssistant !== undefined
     ) {
-      const message = messageSchema.parse(event.message);
-      const assistant = assistantReply(message);
+      const assistant = confirmAssistant(messageSchema.parse(event.message), turn.lastAssistant);
       const tools = turn.lastAssistant.tools;
-      if (
-        message.role !== "assistant" ||
-        assistant.reason !== turn.lastAssistant.reason ||
-        assistant.text !== turn.lastAssistant.text ||
-        assistant.tools.size !== tools.size
-      )
-        throw new Error("turn message mismatch");
-      for (const [id, call] of tools) {
-        if (assistant.tools.get(id)?.name !== call.name || call.state !== "reported")
-          throw new Error("incomplete or mismatched tool call");
+      for (const call of tools.values()) {
+        if (call.state !== "reported") throw new Error("incomplete tool call");
       }
       const results = z
         .array(toolIdentitySchema.extend({ role: z.literal("toolResult") }))
@@ -328,8 +337,14 @@ export class PiTurnExecutor {
       turn.started &&
       !turn.inTurn &&
       !turn.ended &&
+      turn.lastAssistant !== undefined &&
       event.willRetry === false
     ) {
+      const messages = z.array(messageSchema).parse(event.messages);
+      const users = messages.filter((message) => message.role === "user");
+      if (users.length !== 1 || !matchesPrompt(users[0]?.content, turn.prompt))
+        throw new Error("run summary prompt mismatch");
+      confirmAssistant(messages.at(-1), turn.lastAssistant);
       turn.ended = true;
     } else if (
       event.type === "agent_settled" &&
