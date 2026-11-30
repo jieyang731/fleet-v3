@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -13,17 +12,20 @@ const [directory, scope, action, value] = process.argv.slice(1);
 const state = DiscordState.open(directory, scope);
 let started = false;
 try {
-  if (["ignore", "prompt", "prompt-complete", "prompt-hold", "idle-hold", "session-leave", "finish-inflight", "recover-running"].includes(action)) {
+  if (["ignore", "prompt", "prompt-complete", "prompt-hold", "idle-hold", "session-leave", "finish-inflight", "recover-running", "initialize-running", "complete-mismatch"].includes(action)) {
     state.beginSession();
     started = true;
   }
-  if (action === "initialize") state.initialize(value);
+  if (action === "initialize" || action === "initialize-running") state.initialize(value);
   if (action === "ignore" || action === "advance-no-session") state.advance(value, false);
   if (["prompt", "prompt-complete", "prompt-hold", "finish-inflight"].includes(action)) state.advance(value, true);
   if (action === "prompt-complete") state.complete(value);
   if (action === "complete") state.complete(value);
-  if (action === "recover") state.recover(value);
-  if (action === "recover-session" || action === "recover-running") state.recoverSession();
+  if (action === "complete-mismatch") {
+    state.advance(value, true);
+    state.complete("1");
+  }
+  if (action === "recover" || action === "recover-running") state.recover(value === "" ? null : value);
   if (action === "finish" || action === "finish-inflight") state.finishSession();
   if (action === "idle-hold" || action === "prompt-hold") {
     console.log(JSON.stringify(state.read()));
@@ -95,7 +97,15 @@ void test("Discord state excludes concurrent owners and requires recovery after 
   try {
     assert.deepEqual(succeeds("read"), { cursor: null, inFlight: null, sessionActive: false });
     fails("prompt", "1", /not initialized/u);
-    assert.deepEqual(succeeds("initialize", "10"), {
+    symlinkSync(dir, alias);
+    await crash("idle-hold", "", { cursor: null, inFlight: null, sessionActive: true });
+    fails("initialize", "50", /manual recovery/u);
+    assert.deepEqual(succeeds("recover"), {
+      cursor: null,
+      inFlight: null,
+      sessionActive: false,
+    });
+    assert.deepEqual(succeeds("initialize-running", "10"), {
       cursor: "10",
       inFlight: null,
       sessionActive: false,
@@ -104,7 +114,7 @@ void test("Discord state excludes concurrent owners and requires recovery after 
     fails("read", "", /different scope/u, "other");
     fails("advance-no-session", "11", /session is not started/u);
     fails("finish", "", /not started by this owner/u);
-    fails("recover-session", "", /no session/u);
+    fails("recover", "", /no session/u);
     fails("recover-running", "", /running bridge session/u);
     fails("ignore", "10", /must advance/u);
     fails("ignore", "18446744073709551616", /too_big|Invalid/u);
@@ -113,13 +123,12 @@ void test("Discord state excludes concurrent owners and requires recovery after 
       inFlight: null,
       sessionActive: false,
     });
-    symlinkSync(dir, alias);
 
     await crash("idle-hold", "", { cursor: "11", inFlight: null, sessionActive: true });
     assert.deepEqual(succeeds("read"), { cursor: "11", inFlight: null, sessionActive: true });
     fails("ignore", "12", /manual recovery/u);
     fails("finish", "", /not started by this owner/u);
-    assert.deepEqual(succeeds("recover-session"), {
+    assert.deepEqual(succeeds("recover"), {
       cursor: "11",
       inFlight: null,
       sessionActive: false,
@@ -130,18 +139,15 @@ void test("Discord state excludes concurrent owners and requires recovery after 
       sessionActive: true,
     });
     fails("ignore", "12", /manual recovery/u);
-    succeeds("recover-session");
+    succeeds("recover");
 
     await crash("prompt-hold", "12", { cursor: "12", inFlight: "12", sessionActive: true });
     assert.deepEqual(succeeds("read"), { cursor: "12", inFlight: "12", sessionActive: true });
     fails("prompt", "13", /manual recovery/u);
     fails("complete", "12", /did not start/u);
     fails("recover", "11", /does not match/u);
-    assert.deepEqual(succeeds("recover-session"), {
-      cursor: "12",
-      inFlight: "12",
-      sessionActive: false,
-    });
+    fails("recover", "", /does not match/u);
+    assert.deepEqual(succeeds("read"), { cursor: "12", inFlight: "12", sessionActive: true });
     fails("ignore", "13", /manual recovery/u);
     assert.deepEqual(succeeds("recover", "12"), {
       cursor: "12",
@@ -151,28 +157,18 @@ void test("Discord state excludes concurrent owners and requires recovery after 
     fails("finish-inflight", "13", /in-flight message/u);
     assert.deepEqual(succeeds("read"), { cursor: "13", inFlight: "13", sessionActive: true });
     succeeds("recover", "13");
-    succeeds("recover-session");
     assert.deepEqual(succeeds("prompt-complete", "14"), {
       cursor: "14",
       inFlight: null,
       sessionActive: false,
     });
     assert.deepEqual(succeeds("read"), { cursor: "14", inFlight: null, sessionActive: false });
-
-    const legacy = join(root, "legacy");
-    mkdirSync(legacy);
-    const db = new DatabaseSync(join(legacy, "state.sqlite"));
-    db.exec(`CREATE TABLE bridge_state (singleton INTEGER PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT, in_flight TEXT);
-      INSERT INTO bridge_state VALUES (1, 'guild/channel', '22', '22');`);
-    db.close();
-    const legacyRead = run("read", "", "guild/channel", legacy);
-    assert.equal(legacyRead.status, 0, legacyRead.stderr);
-    assert.deepEqual(JSON.parse(legacyRead.stdout), {
-      cursor: "22",
-      inFlight: "22",
+    fails("complete-mismatch", "15", /does not match/u);
+    assert.deepEqual(succeeds("recover", "15"), {
+      cursor: "15",
+      inFlight: null,
       sessionActive: false,
     });
-    fails("ignore", "23", /manual recovery/u, "guild/channel", legacy);
   } finally {
     if (holder !== undefined && holder.exitCode === null && holder.signalCode === null) {
       holder.kill("SIGKILL");
