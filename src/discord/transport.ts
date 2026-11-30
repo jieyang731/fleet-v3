@@ -95,7 +95,7 @@ export class DiscordTransport {
           message.webhook_id === undefined &&
           this.config.allowed.has(message.author.id) &&
           message.content.trim() !== ""
-            ? message.content.trim()
+            ? message.content
             : undefined,
       }))
       .toSorted((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0));
