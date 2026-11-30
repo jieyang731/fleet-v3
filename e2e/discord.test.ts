@@ -11,6 +11,7 @@ import { DiscordTransport } from "../src/discord/transport.ts";
 
 void test("Discord transport validates the channel, filters inbound messages, and suppresses mentions", async (context) => {
   let guild: string | undefined = "200";
+  let owner = "300";
   let failed = false;
   let deliveryStatus = 200;
   let deliveryBody = JSON.stringify({ id: "18446744073709551615", channel_id: "100" });
@@ -19,10 +20,21 @@ void test("Discord transport validates the channel, filters inbound messages, an
   let messageRequests = 0;
   let emptyHistory = false;
   let sent: unknown;
+  let roles = [{ id: "200", permissions: "0" }];
+  let overwrites = [
+    { id: "200", type: 0, allow: "0", deny: "1024" },
+    { id: "400", type: 1, allow: "68608", deny: "0" },
+  ];
   const server = createServer((request, response) => {
     assert.equal(request.headers.authorization, "Bot test-token");
     response.setHeader("Content-Type", "application/json");
     if (request.url?.startsWith("/channels/100/messages") === true) messageRequests += 1;
+    const staticResponses: Record<string, unknown> = {
+      "/guilds/200": { id: "200", owner_id: owner },
+      "/users/@me": { id: "400", bot: true },
+      "/guilds/200/roles": roles,
+      "/guilds/200/members/400": { user: { id: "400" }, roles: [] },
+    };
     const userAgent = request.headers["user-agent"] ?? "";
     if (!/^DiscordBot \(https?:\/\/[^ ,]+, \d+\.\d+\.\d+\)$/u.test(userAgent)) {
       response.writeHead(400).end("{}");
@@ -39,7 +51,11 @@ void test("Discord transport validates the channel, filters inbound messages, an
         response.writeHead(deliveryStatus).end(deliveryBody);
       });
     } else if (request.method === "GET" && request.url === "/channels/100") {
-      response.end(JSON.stringify({ id: "100", guild_id: guild, type: 0 }));
+      response.end(
+        JSON.stringify({ id: "100", guild_id: guild, type: 0, permission_overwrites: overwrites }),
+      );
+    } else if (request.url !== undefined && request.url in staticResponses) {
+      response.end(JSON.stringify(staticResponses[request.url]));
     } else if (request.method === "GET" && request.url === "/channels/100/messages?limit=1") {
       response.end(JSON.stringify([{ id: "14", channel_id: historyChannel }]));
     } else if (
@@ -146,12 +162,34 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { message: "Discord token and user allowlist are required" },
     );
     assert.deepEqual(await discord.messagesAfter("0"), []);
+    owner = "999";
+    await assert.rejects(discord.newestId(), /owner must be allowlisted/u);
+    owner = "300";
+    roles = [{ id: "200", permissions: "8" }];
+    await assert.rejects(discord.newestId(), /administrator roles/u);
+    roles = [{ id: "200", permissions: "0" }];
+    overwrites.push({ id: "999", type: 1, allow: "1024", deny: "0" });
+    await assert.rejects(discord.newestId(), /unallowlisted reader/u);
+    overwrites.pop();
+    overwrites.push({ id: "888", type: 0, allow: "1024", deny: "0" });
+    await assert.rejects(discord.newestId(), /role grants/u);
+    overwrites.pop();
+    overwrites = [{ id: "200", type: 0, allow: "0", deny: "0" }];
+    await assert.rejects(discord.newestId(), /deny view to everyone/u);
+    overwrites = [{ id: "200", type: 0, allow: "0", deny: "1024" }];
+    await assert.rejects(discord.newestId(), /read history/u);
+    overwrites.push({ id: "400", type: 1, allow: "3072", deny: "0" });
+    await assert.rejects(discord.newestId(), /read history/u);
+    overwrites[1] = { id: "400", type: 1, allow: "68608", deny: "0" };
+    overwrites.push({ id: "400", type: 1, allow: "68608", deny: "0" });
+    await assert.rejects(discord.newestId(), /Invalid Discord permission overwrites/u);
+    overwrites.pop();
     emptyHistory = true;
     await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
     emptyHistory = false;
     messageRequests = 0;
     guild = "201";
-    await assert.rejects(discord.newestId(), /does not match configured guild and channel/u);
+    await assert.rejects(discord.newestId(), /Discord guild or channel mismatch/u);
     assert.equal(messageRequests, 0);
     guild = "200";
     assert.equal(await discord.newestId(), "14");
@@ -208,12 +246,9 @@ void test("Discord transport validates the channel, filters inbound messages, an
     await assert.rejects(discord.say("unacknowledged"), SyntaxError);
     guild = "201";
     const previousMessageRequests = messageRequests;
-    await assert.rejects(discord.newestId(), /does not match configured guild and channel/u);
-    await assert.rejects(
-      discord.messagesAfter("8"),
-      /does not match configured guild and channel/u,
-    );
-    await assert.rejects(discord.say("blocked"), /does not match configured guild and channel/u);
+    await assert.rejects(discord.newestId(), /Discord guild or channel mismatch/u);
+    await assert.rejects(discord.messagesAfter("8"), /Discord guild or channel mismatch/u);
+    await assert.rejects(discord.say("blocked"), /Discord guild or channel mismatch/u);
     guild = undefined;
     await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
     assert.equal(messageRequests, previousMessageRequests);

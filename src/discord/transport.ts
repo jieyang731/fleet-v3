@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { verifyDiscordPermissions } from "./permissions.ts";
 
 const cursorSchema = z
   .string()
@@ -55,11 +56,7 @@ export class DiscordTransport {
   }
 
   private async validateChannel(): Promise<void> {
-    const channel = z
-      .object({ id: snowflake, guild_id: snowflake, type: z.literal(0) })
-      .parse(await this.request(`/channels/${this.config.channel}`));
-    if (channel.id !== this.config.channel || channel.guild_id !== this.config.guild)
-      throw new Error("Discord channel does not match configured guild and channel");
+    await verifyDiscordPermissions(this.config, (path) => this.request(path));
   }
 
   private async requestMessages(query: string, body?: unknown): Promise<unknown> {
