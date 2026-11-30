@@ -21,6 +21,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
   let emptyHistory = false;
   let sent: unknown;
   let roles = [{ id: "200", permissions: "0" }];
+  let botRoles: string[] = [];
   let overwrites = [
     { id: "200", type: 0, allow: "0", deny: "1024" },
     { id: "400", type: 1, allow: "68608", deny: "0" },
@@ -33,7 +34,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
       "/guilds/200": { id: "200", owner_id: owner },
       "/users/@me": { id: "400", bot: true },
       "/guilds/200/roles": roles,
-      "/guilds/200/members/400": { user: { id: "400" }, roles: [] },
+      "/guilds/200/members/400": { user: { id: "400" }, roles: botRoles },
     };
     const userAgent = request.headers["user-agent"] ?? "";
     if (!/^DiscordBot \(https?:\/\/[^ ,]+, \d+\.\d+\.\d+\)$/u.test(userAgent)) {
@@ -163,19 +164,24 @@ void test("Discord transport validates the channel, filters inbound messages, an
     );
     assert.deepEqual(await discord.messagesAfter("0"), []);
     owner = "999";
-    await assert.rejects(discord.newestId(), /owner must be allowlisted/u);
-    owner = "300";
+    roles = [
+      { id: "200", permissions: "68608" },
+      { id: "888", permissions: "8" },
+    ];
+    overwrites = [
+      { id: "888", type: 0, allow: "1024", deny: "0" },
+      { id: "999", type: 1, allow: "1024", deny: "0" },
+    ];
+    assert.equal(await discord.newestId(), "14");
     roles = [{ id: "200", permissions: "8" }];
-    await assert.rejects(discord.newestId(), /administrator roles/u);
+    overwrites = [{ id: "400", type: 1, allow: "0", deny: "68608" }];
+    assert.equal(await discord.newestId(), "14");
     roles = [{ id: "200", permissions: "0" }];
-    overwrites.push({ id: "999", type: 1, allow: "1024", deny: "0" });
-    await assert.rejects(discord.newestId(), /unallowlisted reader/u);
-    overwrites.pop();
-    overwrites.push({ id: "888", type: 0, allow: "1024", deny: "0" });
-    await assert.rejects(discord.newestId(), /role grants/u);
-    overwrites.pop();
-    overwrites = [{ id: "200", type: 0, allow: "0", deny: "0" }];
-    await assert.rejects(discord.newestId(), /deny view to everyone/u);
+    owner = "400";
+    assert.equal(await discord.newestId(), "14");
+    owner = "300";
+    overwrites = [];
+    await assert.rejects(discord.newestId(), /read history/u);
     overwrites = [{ id: "200", type: 0, allow: "0", deny: "1024" }];
     await assert.rejects(discord.newestId(), /read history/u);
     overwrites.push({ id: "400", type: 1, allow: "3072", deny: "0" });
@@ -184,6 +190,25 @@ void test("Discord transport validates the channel, filters inbound messages, an
     overwrites.push({ id: "400", type: 1, allow: "68608", deny: "0" });
     await assert.rejects(discord.newestId(), /Invalid Discord permission overwrites/u);
     overwrites.pop();
+    botRoles = ["500"];
+    await assert.rejects(discord.newestId(), /unknown role/u);
+    roles.push({ id: "500", permissions: "68608" });
+    overwrites = [
+      { id: "200", type: 0, allow: "0", deny: "1024" },
+      { id: "500", type: 0, allow: "0", deny: "2048" },
+      { id: "400", type: 1, allow: "1024", deny: "0" },
+    ];
+    await assert.rejects(discord.newestId(), /read history/u);
+    overwrites[2] = { id: "400", type: 1, allow: "3072", deny: "0" };
+    assert.equal(await discord.newestId(), "14");
+    overwrites[2] = { id: "400", type: 1, allow: "3072", deny: "65536" };
+    await assert.rejects(discord.newestId(), /read history/u);
+    botRoles = [];
+    roles = [{ id: "200", permissions: "0" }];
+    overwrites = [
+      { id: "200", type: 0, allow: "0", deny: "1024" },
+      { id: "400", type: 1, allow: "68608", deny: "0" },
+    ];
     emptyHistory = true;
     await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
     emptyHistory = false;
