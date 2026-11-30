@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 const recordSchema = z.object({ type: z.string() }).catchall(z.unknown());
@@ -37,6 +38,7 @@ interface Turn {
   readonly resolve: (text: string) => void;
   readonly reject: (error: Error) => void;
   readonly timer: NodeJS.Timeout;
+  readonly messages: z.infer<typeof messageSchema>[];
   accepted: boolean;
   started: boolean;
   inTurn: boolean;
@@ -90,10 +92,10 @@ function toolCall(tools: ReadonlyMap<string, ToolCall> | undefined, identity: un
 }
 
 function confirmAssistant(
-  message: z.infer<typeof messageSchema> | undefined,
+  message: z.infer<typeof messageSchema>,
   expected: AssistantReply,
 ): AssistantReply {
-  if (message?.role !== "assistant") throw new Error("missing assistant summary");
+  if (message.role !== "assistant") throw new Error("missing assistant summary");
   const assistant = assistantReply(message);
   if (
     assistant.reason !== expected.reason ||
@@ -183,6 +185,7 @@ export class PiTurnExecutor {
         resolve,
         reject,
         timer,
+        messages: [],
         accepted: false,
         started: false,
         inTurn: false,
@@ -206,7 +209,7 @@ export class PiTurnExecutor {
         this.event(recordSchema.parse(value));
       }
       const turn = this.current;
-      if (turn?.accepted && turn.settled) {
+      if (turn?.settled) {
         if (this.buffer.length > 0) throw new Error("trailing data after prompt completion");
         if (!turn.userSeen || turn.lastAssistant?.reason !== "stop")
           throw new Error("Pi did not complete successfully");
@@ -221,8 +224,7 @@ export class PiTurnExecutor {
 
   private event(event: z.infer<typeof recordSchema>): void {
     const turn = this.current;
-    if (turn === undefined || (turn.accepted && turn.settled))
-      throw new Error("event outside a prompt");
+    if (turn === undefined || turn.settled) throw new Error("event outside a prompt");
     if (event.type === "response") {
       z.object({ disposition: z.literal("started") }).parse(event.data);
       if (
@@ -233,6 +235,8 @@ export class PiTurnExecutor {
       )
         throw new Error("unexpected prompt response");
       turn.accepted = true;
+    } else if (!turn.accepted) {
+      throw new Error("run event before prompt response");
     } else if (event.type.startsWith("message_")) {
       PiTurnExecutor.messageEvent(turn, event);
     } else {
@@ -257,6 +261,7 @@ export class PiTurnExecutor {
         toolCall(turn.lastAssistant?.tools, message).state = "reported";
         delete turn.toolResultId;
       }
+      turn.messages.push(message);
       delete turn.role;
     } else throw new Error(`unexpected ${event.type}`);
   }
@@ -341,10 +346,16 @@ export class PiTurnExecutor {
       event.willRetry === false
     ) {
       const messages = z.array(messageSchema).parse(event.messages);
-      const users = messages.filter((message) => message.role === "user");
-      if (users.length !== 1 || !matchesPrompt(users[0]?.content, turn.prompt))
-        throw new Error("run summary prompt mismatch");
-      confirmAssistant(messages.at(-1), turn.lastAssistant);
+      if (messages.length !== turn.messages.length) throw new Error("run summary length mismatch");
+      for (const [index, completed] of turn.messages.entries()) {
+        const summary = messages[index];
+        if (completed.role === "user") {
+          if (summary?.role !== "user" || !matchesPrompt(summary.content, turn.prompt))
+            throw new Error("run summary prompt mismatch");
+        } else if (!isDeepStrictEqual(summary, completed)) {
+          throw new Error(`run summary ${completed.role} mismatch`);
+        }
+      }
       turn.ended = true;
     } else if (
       event.type === "agent_settled" &&
