@@ -49,7 +49,7 @@ export class DiscordTransport {
     return result;
   }
 
-  public async validateChannel(): Promise<void> {
+  private async validateChannel(): Promise<void> {
     const channel = z
       .object({ id: snowflake, guild_id: snowflake, type: z.literal(0) })
       .parse(await this.request(`/channels/${this.config.channel}`));
@@ -90,9 +90,10 @@ export class DiscordTransport {
   }
 
   public async say(text: string): Promise<void> {
-    await this.requestMessages("", {
+    const response = await this.requestMessages("", {
       content: text,
       allowed_mentions: { parse: [] },
     });
+    z.object({ id: snowflake, channel_id: z.literal(this.config.channel) }).parse(response);
   }
 }
