@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { readDiscordConfig } from "../src/discord/config.ts";
+import { DiscordController } from "../src/discord/controller.ts";
+import { DiscordState } from "../src/discord/state.ts";
 import { DiscordTransport } from "../src/discord/transport.ts";
 
 void test("Discord transport validates the channel, filters inbound messages, and suppresses mentions", async (context) => {
@@ -103,12 +109,26 @@ void test("Discord transport validates the channel, filters inbound messages, an
         init,
       );
     });
-    const discord = new DiscordTransport({
-      token: "test-token",
-      channel: "100",
-      guild: "200",
-      allowed: new Set(["300"]),
-    });
+    const configDirectory = mkdtempSync(join(tmpdir(), "fleet-discord-config-"));
+    const configFile = join(configDirectory, "bridge.env");
+    let discord: DiscordTransport;
+    try {
+      writeFileSync(
+        configFile,
+        `BRIDGE_BOT_TOKEN='test-token'\nexport BRIDGE_CHANNEL_ID=100\nBRIDGE_GUILD_ID=200\nBRIDGE_ALLOWED_USER_IDS="300"\n`,
+        { mode: 0o600 },
+      );
+      discord = new DiscordTransport(readDiscordConfig(configFile));
+      chmodSync(configFile, 0o644);
+      assert.throws(() => readDiscordConfig(configFile), /owner-only/u);
+      chmodSync(configFile, 0o600);
+      symlinkSync(configFile, join(configDirectory, "link"));
+      assert.throws(() => readDiscordConfig(join(configDirectory, "link")));
+      writeFileSync(configFile, "BRIDGE_BOT_TOKEN=test-token\nBRIDGE_BOT_TOKEN=again\n");
+      assert.throws(() => readDiscordConfig(configFile), /Duplicate Discord configuration/u);
+    } finally {
+      rmSync(configDirectory, { recursive: true, force: true });
+    }
     for (const config of [
       { token: "test-token", channel: "0", guild: "200", allowed: new Set(["300"]) },
       { token: "test-token", channel: "100", guild: "0", allowed: new Set(["300"]) },
@@ -144,6 +164,23 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { id: "14", text: " reply " },
       { id: "15", text: undefined },
     ]);
+    const directory = mkdtempSync(join(tmpdir(), "fleet-discord-transport-"));
+    const state = DiscordState.open(directory, "200:100");
+    try {
+      state.initialize("8");
+      const prompts: string[] = [];
+      const controller = new DiscordController(state, discord, (prompt) => {
+        prompts.push(prompt);
+        return Promise.resolve("@everyone");
+      });
+      await controller.poll();
+      assert.deepEqual(prompts, ["  hello\n", " reply "]);
+      assert.deepEqual(sent, { content: "@everyone", allowed_mentions: { parse: [] } });
+      assert.deepEqual(state.read(), { cursor: "15", inFlight: null });
+    } finally {
+      state.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
     for (const invalidChannel of ["101", undefined]) {
       historyChannel = invalidChannel;
       await assert.rejects(discord.newestId(), { name: "ZodError" });
