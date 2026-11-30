@@ -1,0 +1,13 @@
+# Discord bridge ownership and recovery state
+
+`DiscordState` is a standalone local primitive. It does not start a bridge, send prompts, inspect processes, or perform recovery automatically.
+
+Use one stable, private state directory on a local filesystem for each bridge. Every contender for that bridge must use the same directory and the same nonempty scope identifying its Discord guild and channel. The scope is persisted and cannot be changed on an existing state directory. Do not delete, replace, copy, rename, or restore the directory or its SQLite files while an owner may be running. Do not share the directory between hosts or use a network filesystem. A different directory is a different lock and state, even with the same scope.
+
+`DiscordState.open(directory, scope)` acquires a nonblocking SQLite exclusive lock held until `close()` or process exit. A second process fails to open while the owner lives. The lock is crash-released by the operating system. This does not fence orphaned child processes and is not cross-host fencing. Keep ownership for the entire lifetime of all bridge activity and close it only after activity has stopped.
+
+`read()` returns the persisted cursor and in-flight message ID, or null for each when absent. On a new state, obtain the starting Discord cursor and call `initialize(cursor)` once before processing. If an in-flight ID exists on startup, stop and require manual recovery. Never initialize again on restart.
+
+Process validated messages in ascending ID order. For every ignored message, call `advance(id, false)` before moving on. For a prompt, call `advance(id, true)` before starting any prompt or other side effect. This commits the new cursor and in-flight ID together using SQLite's full synchronous rollback journal. No later message can advance while the marker exists. Call `complete(id)` only after the caller knows the prompt and all activity covered by its completion contract have finished successfully. It only accepts a prompt started by this ownership session. Leave the marker intact on errors, uncertain outcomes, or unexpected exits. The cursor is never rewound and no prompt is automatically retried.
+
+To recover, stop bridge activity, inspect for and stop any orphaned prompt or child processes, and determine what happened. An operator must explicitly authorize discarding the marker for the exact ID, then the owner may call `recover(id)`. This does not retry the message or undo its effects. Recovery can lose a prompt that had not yet started, and neither the lock nor the state guarantees exactly-once execution. Keep the database and lock on the same reliable local host; this contract covers process crashes, not disk loss or restoring stale backups.
