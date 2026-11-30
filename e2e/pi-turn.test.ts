@@ -58,6 +58,7 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
   }
   const failures = {
     queued: /Invalid or unexpected Pi event:[\s\S]*started/u,
+    rejected: /Pi rejected prompt/u,
     mismatch: /unexpected user message/u,
     "bare prompt echo": /unexpected user message/u,
     "changed user end": /user message changed/u,
@@ -109,9 +110,11 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
     }
   }
   const cwd = mkdtempSync(join(tmpdir(), "pi-turn-"));
+  const controlled: PiTurnExecutor[] = [];
   try {
     writeFileSync(join(cwd, "control"), "");
     const shutdown = create(1000, cwd);
+    controlled.push(shutdown);
     await shutdown.prompt("ready");
     let settled = false;
     const closing = shutdown.close().then((result) => {
@@ -125,6 +128,7 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
 
     rmSync(join(cwd, "pid"));
     const idle = create(1000, cwd);
+    controlled.push(idle);
     assert.equal(await idle.prompt("idle exit"), "reply:idle exit");
     writeFileSync(join(cwd, "exit"), "");
     const failure = await idle.failed;
@@ -134,14 +138,18 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
 
     rmSync(join(cwd, "pid"));
     const race = create(1000, cwd);
+    controlled.push(race);
     await waitForFile(join(cwd, "pid"));
     const pid = Number(readFileSync(join(cwd, "pid"), "utf8"));
+    assert.ok(Number.isInteger(pid) && pid > 0);
     process.kill(pid, "SIGKILL");
     const racedExit = race.close();
     const racedFailure = await race.failed;
     assert.match(racedFailure.message, /^Pi exited \(SIGKILL\)$/u);
     assert.deepEqual(await racedExit, { expected: false, error: racedFailure });
   } finally {
+    writeFileSync(join(cwd, "release"), "");
+    await Promise.all(controlled.map((child) => child.close()));
     rmSync(cwd, { recursive: true, force: true });
   }
   const missing = new PiTurnExecutor({ cwd: process.cwd(), executable: "/nonexistent/pi" });

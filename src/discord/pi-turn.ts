@@ -269,7 +269,7 @@ export class PiTurnExecutor {
       this.fail(error);
     });
     this.child.on("exit", (code, signal) => {
-      if (!this.closing || signal !== "SIGTERM") {
+      if (!this.closing || code !== 0 || signal !== null) {
         this.unexpectedExit(new Error(`Pi exited (${code ?? signal})`));
       }
     });
@@ -293,6 +293,7 @@ export class PiTurnExecutor {
     if (this.failure === undefined) {
       this.closing = true;
       this.fail(new Error("Pi executor closed"));
+      this.child.stdin.end();
     }
     return this.exited;
   }
@@ -354,14 +355,11 @@ export class PiTurnExecutor {
     const turn = this.current;
     if (turn === undefined || turn.settled) throw new Error("event outside a prompt");
     if (event.type === "response") {
-      z.object({ disposition: z.literal("started") }).parse(event.data);
-      if (
-        event.id !== turn.id ||
-        event.command !== "prompt" ||
-        event.success !== true ||
-        turn.accepted
-      )
+      if (event.id !== turn.id || event.command !== "prompt" || turn.accepted)
         throw new Error("unexpected prompt response");
+      if (event.success === false) throw new Error("Pi rejected prompt");
+      if (event.success !== true) throw new Error("unexpected prompt response");
+      z.object({ disposition: z.literal("started") }).parse(event.data);
       turn.accepted = true;
     } else if (!turn.accepted) {
       throw new Error("run event before prompt response");
@@ -523,6 +521,6 @@ export class PiTurnExecutor {
       this.current.reject(error);
       this.current = undefined;
     }
-    this.child.kill();
+    if (!this.closing) this.child.kill();
   }
 }

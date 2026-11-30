@@ -22,17 +22,17 @@ assert.deepEqual(handlers.get("cache_warming_decision")({ action: "warm" }), { a
 let buffer = "";
 let busy = false;
 const controlled = fs.existsSync("control");
-if (controlled) fs.writeFileSync("pid", String(process.pid));
-process.on("SIGTERM", function terminate() {
-  if (!controlled) { process.removeListener("SIGTERM", terminate); process.kill(process.pid, "SIGTERM"); return; }
+process.stdin.on("end", () => {
+  if (!controlled) { process.exit(0); return; }
   fs.writeFileSync("terminating", "");
   const interval = setInterval(() => {
-    if (!fs.existsSync("release")) return;
-    clearInterval(interval);
-    process.removeListener("SIGTERM", terminate);
-    process.kill(process.pid, "SIGTERM");
+    if (fs.existsSync("release")) { clearInterval(interval); process.exit(0); }
   }, 5);
 });
+if (controlled) {
+  fs.writeFileSync("pid.tmp", String(process.pid));
+  fs.renameSync("pid.tmp", "pid");
+}
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const update = (type, contentIndex, fields = {}) =>
   emit({ type: "message_update", assistantMessageEvent: { type, contentIndex, ...fields } });
@@ -46,6 +46,10 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(index + 1);
     if (command.message === "exit") process.exit(1);
     if (command.message === "timeout") continue;
+    if (command.message === "rejected") {
+      emit({ type: "response", id: command.id, command: "prompt", success: false, error: "sensitive provider details" });
+      continue;
+    }
     const response = { type: "response", id: command.id, command: "prompt", success: true, data: { disposition: command.message === "queued" ? "queued" : "started" } };
     const lateResponse = command.message === "late response";
     if (!lateResponse) emit(response);
