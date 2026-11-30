@@ -109,6 +109,17 @@ function matchesPrompt(content: unknown, prompt: string): boolean {
   return blocks.success && blocks.data[0].text === prompt;
 }
 
+function completeToolCall(block: StreamBlock, call: z.infer<typeof toolCallSchema>): void {
+  if (
+    (block.id !== undefined && block.id !== "" && block.id !== call.id) ||
+    (block.name !== undefined && block.name !== "" && block.name !== call.name)
+  )
+    throw new Error("assistant tool call identity changed");
+  if (block.delta !== undefined && !isDeepStrictEqual(JSON.parse(block.delta), call.arguments))
+    throw new Error("assistant tool argument delta mismatch");
+  block.completed = call;
+}
+
 function assistantUpdate(stream: Turn["stream"], value: unknown): void {
   const update = assistantUpdateSchema.parse(value);
   const index = update.contentIndex;
@@ -131,15 +142,7 @@ function assistantUpdate(stream: Turn["stream"], value: unknown): void {
       throw new Error("assistant block delta mismatch");
     block.completed = update.content;
   } else if (update.type === "toolcall_end") {
-    const call = update.toolCall;
-    if (
-      (block.id !== undefined && block.id !== "" && block.id !== call.id) ||
-      (block.name !== undefined && block.name !== "" && block.name !== call.name)
-    )
-      throw new Error("assistant tool call identity changed");
-    if (block.delta !== undefined && !isDeepStrictEqual(JSON.parse(block.delta), call.arguments))
-      throw new Error("assistant tool argument delta mismatch");
-    block.completed = call;
+    completeToolCall(block, update.toolCall);
   }
 }
 
