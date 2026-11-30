@@ -66,7 +66,6 @@ interface StreamBlock {
   readonly kind: string;
   readonly id?: string;
   readonly name?: string;
-  delta?: string;
   completed?: string | z.infer<typeof toolCallSchema>;
 }
 
@@ -115,8 +114,6 @@ function completeToolCall(block: StreamBlock, call: z.infer<typeof toolCallSchem
     (block.name !== undefined && block.name !== "" && block.name !== call.name)
   )
     throw new Error("assistant tool call identity changed");
-  if (block.delta !== undefined && !isDeepStrictEqual(JSON.parse(block.delta), call.arguments))
-    throw new Error("assistant tool argument delta mismatch");
   block.completed = call;
 }
 
@@ -135,11 +132,7 @@ function assistantUpdate(stream: Turn["stream"], value: unknown): void {
   }
   if (block === undefined || block.kind !== kind || block.completed !== undefined || starts)
     throw new Error("unexpected assistant block update");
-  if ("delta" in update) {
-    block.delta = (block.delta ?? "") + update.delta;
-  } else if (update.type === "text_end" || update.type === "thinking_end") {
-    if (block.delta !== undefined && block.delta !== update.content)
-      throw new Error("assistant block delta mismatch");
+  if (update.type === "text_end" || update.type === "thinking_end") {
     block.completed = update.content;
   } else if (update.type === "toolcall_end") {
     completeToolCall(block, update.toolCall);
@@ -249,6 +242,7 @@ export class PiTurnExecutor {
       [
         "--mode",
         "rpc",
+        "--offline",
         "--no-session",
         "--no-extensions",
         "--no-mcp",
@@ -266,11 +260,7 @@ export class PiTurnExecutor {
     });
     this.child.stderr.resume();
     this.child.on("error", (error) => {
-      if (this.closing) {
-        this.closing = false;
-        delete this.failure;
-      }
-      this.fail(error);
+      this.unexpectedExit(error);
     });
     this.child.stdin.on("error", (error) => {
       this.fail(error);
@@ -279,7 +269,9 @@ export class PiTurnExecutor {
       this.fail(error);
     });
     this.child.on("exit", (code, signal) => {
-      if (!this.closing) this.fail(new Error(`Pi exited (${code ?? signal})`));
+      if (!this.closing || signal !== "SIGTERM") {
+        this.unexpectedExit(new Error(`Pi exited (${code ?? signal})`));
+      }
     });
     this.child.on("close", () => {
       if (this.closing) this.notifyExit({ expected: true });
@@ -512,6 +504,14 @@ export class PiTurnExecutor {
     ) {
       turn.settled = true;
     } else throw new Error(`unexpected ${event.type}`);
+  }
+
+  private unexpectedExit(error: Error): void {
+    if (this.closing) {
+      this.closing = false;
+      delete this.failure;
+    }
+    this.fail(error);
   }
 
   private fail(error: Error): void {

@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PiTurnExecutor } from "../src/discord/pi-turn.ts";
 
 const executable = fileURLToPath(new URL("pi-turn-child.txt", import.meta.url));
-const create = (timeoutMs = 1000) =>
-  new PiTurnExecutor({ cwd: process.cwd(), executable, timeoutMs });
+const create = (timeoutMs = 1000, cwd = process.cwd()) =>
+  new PiTurnExecutor({ cwd, executable, timeoutMs });
+
+async function waitForFile(path: string): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!existsSync(path)) {
+    assert.ok(Date.now() < deadline, `Timed out waiting for ${path}`);
+    await delay(5);
+  }
+}
 
 void test("Pi turns serialize on a dedicated child and fail closed on ambiguity", async () => {
   assert.throws(() => create(2_147_483_648), /timeoutMs/u);
@@ -26,23 +38,23 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
         executor.prompt("first\u2028line"),
         executor.prompt("tools"),
         executor.prompt("second"),
+        executor.prompt("normalized reasoning"),
+        executor.prompt("wrong text delta"),
+        executor.prompt("wrong thinking delta"),
+        executor.prompt("tools wrong argument delta"),
       ]),
-      ["reply:first\u2028line", "reply:tools", "reply:second"],
+      [
+        "reply:first\u2028line",
+        "reply:tools",
+        "reply:second",
+        "reply:normalized reasoning",
+        "reply:wrong text delta",
+        "reply:wrong thinking delta",
+        "reply:tools wrong argument delta",
+      ],
     );
   } finally {
-    const closing = executor.close();
-    assert.equal(
-      await Promise.race([
-        closing.then(() => "exited"),
-        new Promise((resolve) => {
-          setTimeout(() => {
-            resolve("waiting");
-          }, 20);
-        }),
-      ]),
-      "waiting",
-    );
-    assert.deepEqual(await closing, { expected: true });
+    assert.deepEqual(await executor.close(), { expected: true });
   }
   const failures = {
     queued: /Invalid or unexpected Pi event:[\s\S]*started/u,
@@ -55,8 +67,6 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
     "unknown update": /Invalid or unexpected Pi event:[\s\S]*discriminator/u,
     "wrong delta index": /unexpected assistant block update/u,
     "wrong delta type": /Invalid or unexpected Pi event:[\s\S]*delta/u,
-    "wrong text delta": /assistant block delta mismatch/u,
-    "wrong thinking delta": /assistant block delta mismatch/u,
     "missing text end": /assistant block content mismatch/u,
     "wrong text end": /assistant block content mismatch/u,
     "wrong thinking end": /assistant block content mismatch/u,
@@ -69,7 +79,6 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
     "tools wrong update args": /tool execution arguments mismatch/u,
     "tools wrong execution status": /tool execution result mismatch/u,
     "tools changed streamed call": /assistant block content mismatch/u,
-    "tools wrong argument delta": /assistant tool argument delta mismatch/u,
     "tools reordered starts": /tool execution start out of call order/u,
     "tools missing execution content": /Invalid or unexpected Pi event:[\s\S]*content/u,
     "tools null execution content": /Invalid or unexpected Pi event:[\s\S]*content/u,
@@ -99,12 +108,42 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
       await child.close();
     }
   }
-  const idle = create();
-  assert.equal(await idle.prompt("idle exit"), "reply:idle exit");
-  const failure = await idle.failed;
-  assert.match(failure.message, /^Pi exited \(3\)$/u);
-  assert.deepEqual(await idle.exited, { expected: false, error: failure });
-  assert.deepEqual(await idle.close(), { expected: false, error: failure });
+  const cwd = mkdtempSync(join(tmpdir(), "pi-turn-"));
+  try {
+    writeFileSync(join(cwd, "control"), "");
+    const shutdown = create(1000, cwd);
+    await shutdown.prompt("ready");
+    let settled = false;
+    const closing = shutdown.close().then((result) => {
+      settled = true;
+      return result;
+    });
+    await waitForFile(join(cwd, "terminating"));
+    assert.equal(settled, false);
+    writeFileSync(join(cwd, "release"), "");
+    assert.deepEqual(await closing, { expected: true });
+
+    rmSync(join(cwd, "pid"));
+    const idle = create(1000, cwd);
+    assert.equal(await idle.prompt("idle exit"), "reply:idle exit");
+    writeFileSync(join(cwd, "exit"), "");
+    const failure = await idle.failed;
+    assert.match(failure.message, /^Pi exited \(3\)$/u);
+    assert.deepEqual(await idle.exited, { expected: false, error: failure });
+    assert.deepEqual(await idle.close(), { expected: false, error: failure });
+
+    rmSync(join(cwd, "pid"));
+    const race = create(1000, cwd);
+    await waitForFile(join(cwd, "pid"));
+    const pid = Number(readFileSync(join(cwd, "pid"), "utf8"));
+    process.kill(pid, "SIGKILL");
+    const racedExit = race.close();
+    const racedFailure = await race.failed;
+    assert.match(racedFailure.message, /^Pi exited \(SIGKILL\)$/u);
+    assert.deepEqual(await racedExit, { expected: false, error: racedFailure });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
   const missing = new PiTurnExecutor({ cwd: process.cwd(), executable: "/nonexistent/pi" });
   const spawnError = await missing.failed;
   assert.deepEqual(await missing.exited, { expected: false, error: spawnError });

@@ -2,9 +2,15 @@
 exec node --input-type=commonjs -e '
 const args = process.argv.slice(1);
 const assert = require("node:assert/strict");
-for (const flag of ["--no-extensions", "--no-mcp", "--no-session", "--no-skills", "--no-prompt-templates", "--extension"]) {
-  if (!args.includes(flag)) process.exit(2);
+const fs = require("node:fs");
+const path = require("node:path");
+for (const flag of ["--offline", "--no-extensions", "--no-mcp", "--no-session", "--no-skills", "--no-prompt-templates"]) {
+  assert.equal(args.filter((arg) => arg === flag).length, 1);
 }
+assert.deepEqual(args.filter((arg) => arg === "--mode"), ["--mode"]);
+assert.equal(args[args.indexOf("--mode") + 1], "rpc");
+assert.deepEqual(args.filter((arg) => arg === "--extension"), ["--extension"]);
+assert.equal(path.basename(args[args.indexOf("--extension") + 1]), "pi-turn-extension.ts");
 assert.equal(process.env.FLEET_MATE, "1stmate");
 assert.equal(process.env.FLEET_CLAIM_TOKEN, undefined);
 process.env.BOARD_URL = "http://127.0.0.1:4100";
@@ -15,7 +21,18 @@ require(args[args.indexOf("--extension") + 1]).default({
 assert.deepEqual(handlers.get("cache_warming_decision")({ action: "warm" }), { action: "stop" });
 let buffer = "";
 let busy = false;
-process.on("SIGTERM", () => setTimeout(() => process.exit(0), 80));
+const controlled = fs.existsSync("control");
+if (controlled) fs.writeFileSync("pid", String(process.pid));
+process.on("SIGTERM", function terminate() {
+  if (!controlled) { process.removeListener("SIGTERM", terminate); process.kill(process.pid, "SIGTERM"); return; }
+  fs.writeFileSync("terminating", "");
+  const interval = setInterval(() => {
+    if (!fs.existsSync("release")) return;
+    clearInterval(interval);
+    process.removeListener("SIGTERM", terminate);
+    process.kill(process.pid, "SIGTERM");
+  }, 5);
+});
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const update = (type, contentIndex, fields = {}) =>
   emit({ type: "message_update", assistantMessageEvent: { type, contentIndex, ...fields } });
@@ -103,7 +120,7 @@ process.stdin.on("data", (chunk) => {
       emit({ type: "message_start", message: { role: "assistant", content: [] } });
       update("thinking_start", 0);
       const thinkingEnd = command.message === "wrong thinking end" ? "other" : "secret";
-      update("thinking_delta", 0, { delta: command.message === "wrong thinking delta" ? "other" : thinkingEnd });
+      update("thinking_delta", 0, { delta: command.message === "normalized reasoning" ? thinkingEnd + "\n\n" : command.message === "wrong thinking delta" ? "other" : thinkingEnd });
       update("thinking_end", 0, { content: thinkingEnd });
       update("text_start", 1);
       const textEnd = command.message === "wrong text end" ? "other" : assistant.content[1].text;
@@ -138,7 +155,11 @@ process.stdin.on("data", (chunk) => {
       busy = false;
       if (command.message === "surprise before settlement") emit({ type: "surprise" });
       emit({ type: "agent_settled", aborted: false });
-      if (command.message === "idle exit") setTimeout(() => process.exit(3), 50);
+      if (command.message === "idle exit") {
+        const interval = setInterval(() => {
+          if (fs.existsSync("exit")) { clearInterval(interval); process.exit(3); }
+        }, 5);
+      }
       if (lateResponse) emit(response);
     };
     if (command.id === "1" && command.message === "first\u2028line") {
