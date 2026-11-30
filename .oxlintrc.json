@@ -87,7 +87,7 @@
       }
     },
     {
-      "files": ["src/adapters/pi.ts"],
+      "files": ["src/adapters/pi.ts", "src/adapters/pi-viewport.ts"],
       "rules": {
         "import/no-default-export": "off"
       }
