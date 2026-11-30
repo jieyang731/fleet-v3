@@ -26,16 +26,14 @@ export interface DiscordConfig {
 
 export class DiscordTransport {
   private readonly config: DiscordConfig;
-  private readonly base: string;
 
-  public constructor(config: DiscordConfig, base = "https://discord.com/api/v10") {
+  public constructor(config: DiscordConfig) {
     snowflake.parse(config.channel);
     snowflake.parse(config.guild);
     if (!/^[\u0021-\u007E]+$/u.test(config.token) || config.allowed.size === 0)
       throw new Error("Discord token and user allowlist are required");
     for (const id of config.allowed) snowflake.parse(id);
     this.config = config;
-    this.base = base;
   }
 
   private async request(path: string, body?: unknown): Promise<unknown> {
@@ -44,7 +42,7 @@ export class DiscordTransport {
       "User-Agent": "DiscordBot (https://github.com/1yian/fleet-v3, 0.1.0)",
     };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const response = await fetch(`${this.base}${path}`, {
+    const response = await fetch(`https://discord.com/api/v10${path}`, {
       method: body === undefined ? "GET" : "POST",
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
