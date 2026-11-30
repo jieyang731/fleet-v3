@@ -22,10 +22,15 @@ export async function runDiscordSession(options: {
   readonly signal: AbortSignal;
   readonly pollIntervalMs: number;
 }): Promise<void> {
-  if (!Number.isSafeInteger(options.pollIntervalMs) || options.pollIntervalMs < 1)
-    throw new Error("Discord poll interval must be a positive integer");
-  if (options.signal.aborted) throw new Error("Discord session was already stopped");
-  options.state.beginSession();
+  try {
+    if (!Number.isSafeInteger(options.pollIntervalMs) || options.pollIntervalMs < 1)
+      throw new Error("Discord poll interval must be a positive integer");
+    if (options.signal.aborted) throw new Error("Discord session was already stopped");
+    options.state.beginSession();
+  } catch (error) {
+    options.state.close();
+    throw error;
+  }
   let executor: BridgeExecutor | undefined;
   let controller: DiscordController | undefined;
   let pending: Promise<void> | undefined;
