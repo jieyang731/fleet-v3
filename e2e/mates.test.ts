@@ -59,7 +59,7 @@ afterEach(() => {
   }
 });
 
-void test("unified Pi mate adapter scopes ambient context and wakes on escalations, answers, and chase", async () => {
+void test("unified Pi mate adapter scopes ambient context and wakes on escalations, answers, and chase", async (t) => {
   let now = 1_700_000_000_000;
   const server = await startTestServer({
     parents: { jarvis: "captain", cleo: "jarvis", other: "jarvis" },
@@ -99,12 +99,29 @@ void test("unified Pi mate adapter scopes ambient context and wakes on escalatio
       else process.env["FLEET_MATE"] = oldMate;
     }
 
-    await cleoMock.emitStart();
-    await jarvisMock.emitStart();
-    await viewport.emitStart();
+    const viewportPaths: string[] = [];
+    const fetchBoard = globalThis.fetch;
+    const recordViewportFetch = t.mock.method(
+      globalThis,
+      "fetch",
+      (input: string, init?: RequestInit) => {
+        viewportPaths.push(new URL(input).pathname);
+        return fetchBoard(input, init);
+      },
+    );
+    try {
+      await viewport.emitStart();
+    } finally {
+      recordViewportFetch.mock.restore();
+    }
+    assert.ok(viewportPaths.includes("/api/charters/cleo"));
+    assert.ok(!viewportPaths.includes("/api/health"), "viewport must skip the wake cursor");
+    assert.ok(!viewportPaths.includes("/api/events"), "viewport must skip the wake stream");
     const viewportPrompt = await viewport.emitBeforeStart("BASE");
     assert.equal(viewportPrompt?.systemPrompt.includes("Cleo owns voice AI product work."), true);
 
+    await cleoMock.emitStart();
+    await jarvisMock.emitStart();
     const prompt1 = await cleoMock.emitBeforeStart("BASE");
     const prompt2 = await cleoMock.emitBeforeStart("BASE");
     assert.ok(prompt1 !== undefined);
