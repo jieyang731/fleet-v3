@@ -49,19 +49,27 @@ process.stdin.on("data", (chunk) => {
       update("toolcall_start", 1, { id: "t", toolName: "" });
       update("toolcall_start", 2, { id: "u", toolName: "ls" });
       update("toolcall_delta", 1, { delta: "{\"path\":" });
-      update("toolcall_delta", 2, { delta: "{}" });
+      update("toolcall_delta", 2, { delta: "{ }" });
       update("toolcall_end", 2, { toolCall: intermediate.content[2] });
-      update("toolcall_delta", 1, { delta: "\"one\"}" });
+      const streamedPath = command.message === "tools changed streamed call" || command.message === "tools wrong argument delta" ? "other" : "one";
+      update("toolcall_delta", 1, { delta: JSON.stringify(streamedPath) + "}" });
       update("toolcall_end", 1, {
         toolCall: command.message === "tools changed streamed call"
           ? { ...intermediate.content[1], arguments: { path: "other" } }
           : intermediate.content[1],
       });
       emit({ type: "message_end", message: intermediate });
-      emit({ type: "tool_execution_start", toolCallId: "t", toolName: "read", args: { path: command.message === "tools wrong start args" ? "other" : "one" } });
-      emit({ type: "tool_execution_start", toolCallId: "u", toolName: "ls", args: {} });
+      const starts = [
+        { type: "tool_execution_start", toolCallId: "t", toolName: "read", args: { path: command.message === "tools wrong start args" ? "other" : "one" } },
+        { type: "tool_execution_start", toolCallId: "u", toolName: "ls", args: {} },
+      ];
+      if (command.message === "tools reordered starts") starts.reverse();
+      for (const start of starts) emit(start);
       emit({ type: "tool_execution_update", toolCallId: "t", toolName: "read", args: { path: command.message === "tools wrong update args" ? "other" : "one" }, partialResult: { content: [] } });
-      emit({ type: "tool_execution_end", toolCallId: "u", toolName: "ls", result: { content: [{ type: "text", text: "missing tool" }] }, isError: true });
+      const missingContent = command.message === "tools missing execution content";
+      const nullContent = command.message === "tools null execution content";
+      const otherContent = missingContent || nullContent ? [] : [{ type: "text", text: "missing tool" }];
+      emit({ type: "tool_execution_end", toolCallId: "u", toolName: "ls", result: missingContent ? {} : { content: nullContent ? null : otherContent }, isError: true });
       emit({
         type: "tool_execution_end",
         toolCallId: command.message === "tools wrong end" ? "other" : "t",
@@ -71,7 +79,7 @@ process.stdin.on("data", (chunk) => {
         durationMs: 3,
       });
       const result = { role: "toolResult", timestamp: 2, content: [{ type: "text", text: "first" }], details: { count: 1 }, usage: { input: 1 }, isError: false, durationMs: 3, toolCallId: "t", toolName: "read" };
-      const other = { role: "toolResult", timestamp: 3, content: [{ type: "text", text: "missing tool" }], isError: true, toolCallId: "u", toolName: "ls" };
+      const other = { role: "toolResult", timestamp: 3, content: otherContent, isError: true, toolCallId: "u", toolName: "ls" };
       const reported = command.message === "tools reordered messages" ? [other, result] : [result, other];
       for (const message of reported) {
         emit({ type: "message_start", message });
@@ -94,15 +102,17 @@ process.stdin.on("data", (chunk) => {
     } else {
       emit({ type: "message_start", message: { role: "assistant", content: [] } });
       update("thinking_start", 0);
-      update("thinking_delta", 0, { delta: "preliminary" });
-      update("thinking_end", 0, { content: command.message === "wrong thinking end" ? "other" : "secret" });
+      const thinkingEnd = command.message === "wrong thinking end" ? "other" : "secret";
+      update("thinking_delta", 0, { delta: command.message === "wrong thinking delta" ? "other" : thinkingEnd });
+      update("thinking_end", 0, { content: thinkingEnd });
       update("text_start", 1);
+      const textEnd = command.message === "wrong text end" ? "other" : assistant.content[1].text;
       update(command.message === "unknown update" ? "surprise" : "text_delta",
         command.message === "wrong delta index" ? 2 : 1,
-        { delta: command.message === "wrong delta type" ? 1 : "reply:" });
+        { delta: command.message === "wrong delta type" ? 1 : textEnd.slice(0, 3) });
       if (command.message !== "error" && command.message !== "missing text end") {
-        update("text_delta", 1, { delta: command.message });
-        update("text_end", 1, { content: command.message === "wrong text end" ? "other" : assistant.content[1].text });
+        update("text_delta", 1, { delta: command.message === "wrong text delta" ? "other" : textEnd.slice(3) });
+        update("text_end", 1, { content: textEnd });
       }
     }
     emit({ type: "message_end", message: assistant });

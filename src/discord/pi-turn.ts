@@ -66,6 +66,7 @@ interface StreamBlock {
   readonly kind: string;
   readonly id?: string;
   readonly name?: string;
+  delta?: string;
   completed?: string | z.infer<typeof toolCallSchema>;
 }
 
@@ -85,6 +86,7 @@ interface Turn {
   readonly stream: Map<number, StreamBlock>;
   turnAssistant?: z.infer<typeof messageSchema>;
   turnResults: z.infer<typeof messageSchema>[];
+  toolStarts: number;
   accepted: boolean;
   started: boolean;
   inTurn: boolean;
@@ -122,7 +124,11 @@ function assistantUpdate(stream: Turn["stream"], value: unknown): void {
   }
   if (block === undefined || block.kind !== kind || block.completed !== undefined || starts)
     throw new Error("unexpected assistant block update");
-  if (update.type === "text_end" || update.type === "thinking_end") {
+  if ("delta" in update) {
+    block.delta = (block.delta ?? "") + update.delta;
+  } else if (update.type === "text_end" || update.type === "thinking_end") {
+    if (block.delta !== undefined && block.delta !== update.content)
+      throw new Error("assistant block delta mismatch");
     block.completed = update.content;
   } else if (update.type === "toolcall_end") {
     const call = update.toolCall;
@@ -131,6 +137,8 @@ function assistantUpdate(stream: Turn["stream"], value: unknown): void {
       (block.name !== undefined && block.name !== "" && block.name !== call.name)
     )
       throw new Error("assistant tool call identity changed");
+    if (block.delta !== undefined && !isDeepStrictEqual(JSON.parse(block.delta), call.arguments))
+      throw new Error("assistant tool argument delta mismatch");
     block.completed = call;
   }
 }
@@ -310,6 +318,7 @@ export class PiTurnExecutor {
         messages: [],
         stream: new Map(),
         turnResults: [],
+        toolStarts: 0,
         accepted: false,
         started: false,
         inTurn: false,
@@ -430,6 +439,7 @@ export class PiTurnExecutor {
         throw new Error("unexpected continuation");
       turn.inTurn = true;
       turn.turnResults = [];
+      turn.toolStarts = 0;
       delete turn.turnAssistant;
       delete turn.lastAssistant;
     } else if (event.type.startsWith("tool_execution_")) {
@@ -462,12 +472,11 @@ export class PiTurnExecutor {
     )
       throw new Error("tool execution arguments mismatch");
     if (event.type === "tool_execution_start" && call.state === "requested") {
+      if (call.index !== turn.toolStarts) throw new Error("tool execution start out of call order");
       call.state = "running";
+      turn.toolStarts++;
     } else if (event.type === "tool_execution_end" && call.state === "running") {
-      const result = toolResultSchema
-        .extend({ content: toolResultSchema.shape.content.nullish() })
-        .parse(event.result);
-      call.result = { ...result, content: result.content ?? [], ...toolOutcomeSchema.parse(event) };
+      call.result = { ...toolResultSchema.parse(event.result), ...toolOutcomeSchema.parse(event) };
       call.state = "ended";
     } else if (event.type !== "tool_execution_update" || call.state !== "running") {
       throw new Error(`unexpected ${event.type}`);
