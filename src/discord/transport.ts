@@ -5,7 +5,6 @@ const snowflake = z
   .regex(/^\d{1,20}$/u)
   .refine((id) => id.length < 20 || id <= "18446744073709551615");
 const messageSchema = z.object({
-  id: snowflake,
   type: z.int(),
   content: z.string(),
   author: z.object({ id: snowflake, bot: z.boolean().optional() }),
@@ -69,9 +68,13 @@ export class DiscordTransport {
     return this.request(`/channels/${this.config.channel}/messages${query}`, body);
   }
 
+  private messageIdentitySchema() {
+    return z.object({ id: snowflake, channel_id: z.literal(this.config.channel) });
+  }
+
   public async newestId(): Promise<string> {
     const messages = z
-      .array(z.object({ id: snowflake }))
+      .array(this.messageIdentitySchema())
       .max(1)
       .parse(await this.requestMessages("?limit=1"));
     return messages[0]?.id ?? "0";
@@ -80,7 +83,7 @@ export class DiscordTransport {
   public async messagesAfter(cursor: string): Promise<DiscordMessage[]> {
     snowflake.parse(cursor);
     const messages = z
-      .array(messageSchema)
+      .array(messageSchema.extend(this.messageIdentitySchema().shape))
       .parse(await this.requestMessages(`?after=${cursor}&limit=10`));
     return messages
       .map((message) => ({
@@ -102,6 +105,6 @@ export class DiscordTransport {
       content: text,
       allowed_mentions: { parse: [] },
     });
-    z.object({ id: snowflake, channel_id: z.literal(this.config.channel) }).parse(response);
+    this.messageIdentitySchema().parse(response);
   }
 }

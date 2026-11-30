@@ -9,6 +9,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
   let deliveryStatus = 200;
   let deliveryBody = JSON.stringify({ id: "18446744073709551615", channel_id: "100" });
   let webhookId: string | null = "500";
+  let historyChannel: string | undefined = "100";
   let messageRequests = 0;
   let sent: unknown;
   const server = createServer((request, response) => {
@@ -33,19 +34,26 @@ void test("Discord transport validates the channel, filters inbound messages, an
     } else if (request.method === "GET" && request.url === "/channels/100") {
       response.end(JSON.stringify({ id: "100", guild_id: guild, type: 0 }));
     } else if (request.method === "GET" && request.url === "/channels/100/messages?limit=1") {
-      response.end(JSON.stringify([{ id: "12" }]));
+      response.end(JSON.stringify([{ id: "14", channel_id: historyChannel }]));
     } else if (
       request.method === "GET" &&
       request.url === "/channels/100/messages?after=8&limit=10"
     ) {
       response.end(
         JSON.stringify([
-          { id: "12", type: 0, author: { id: "300" }, content: " hello " },
-          { id: "11", type: 0, author: { id: "999" }, content: "unauthorized" },
-          { id: "10", type: 0, author: { id: "300", bot: true }, content: "bot" },
-          { id: "9", type: 0, author: { id: "300" }, webhook_id: webhookId, content: "webhook" },
-          { id: "13", type: 18, author: { id: "300" }, content: "thread title" },
-          { id: "14", type: 19, author: { id: "300" }, content: "reply" },
+          { id: "12", channel_id: "100", type: 0, author: { id: "300" }, content: " hello " },
+          { id: "11", channel_id: "100", type: 0, author: { id: "999" }, content: "unauthorized" },
+          { id: "10", channel_id: "100", type: 0, author: { id: "300", bot: true }, content: "bot" },
+          {
+            id: "9",
+            channel_id: "100",
+            type: 0,
+            author: { id: "300" },
+            webhook_id: webhookId,
+            content: "webhook",
+          },
+          { id: "13", channel_id: "100", type: 18, author: { id: "300" }, content: "thread title" },
+          { id: "14", channel_id: historyChannel, type: 19, author: { id: "300" }, content: "reply" },
         ]),
       );
     } else {
@@ -66,7 +74,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
     await assert.rejects(discord.newestId(), /does not match configured guild and channel/u);
     assert.equal(messageRequests, 0);
     guild = "200";
-    assert.equal(await discord.newestId(), "12");
+    assert.equal(await discord.newestId(), "14");
     assert.deepEqual(await discord.messagesAfter("8"), [
       { id: "9", text: undefined },
       { id: "10", text: undefined },
@@ -75,6 +83,12 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { id: "13", text: undefined },
       { id: "14", text: "reply" },
     ]);
+    for (const invalidChannel of ["101", undefined]) {
+      historyChannel = invalidChannel;
+      await assert.rejects(discord.newestId(), { name: "ZodError" });
+      await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
+    }
+    historyChannel = "100";
     webhookId = null;
     await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
     await discord.say("@everyone");
