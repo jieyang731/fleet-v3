@@ -256,6 +256,12 @@ void test("Discord transport validates the channel, filters inbound messages, an
     await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
     await discord.say("@everyone");
     assert.deepEqual(sent, { content: "@everyone", allowed_mentions: { parse: [] } });
+    const beforeSecret = messageRequests;
+    await assert.rejects(discord.say("prefix test-token suffix"), {
+      message: "Discord reply contains the bot token",
+    });
+    assert.equal(messageRequests, beforeSecret);
+    assert.deepEqual(sent, { content: "@everyone", allowed_mentions: { parse: [] } });
     for (const invalidAcknowledgment of [
       {},
       { id: "13" },

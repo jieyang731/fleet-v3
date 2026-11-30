@@ -97,6 +97,7 @@ export class DiscordTransport {
   }
 
   public async say(text: string): Promise<void> {
+    if (text.includes(this.config.token)) throw new Error("Discord reply contains the bot token");
     const response = await this.requestMessages("", {
       content: text,
       allowed_mentions: { parse: [] },

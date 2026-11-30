@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -96,6 +96,9 @@ void test("Discord state excludes concurrent owners and requires recovery after 
   };
   try {
     assert.deepEqual(succeeds("read"), { cursor: null, inFlight: null, sessionActive: false });
+    chmodSync(dir, 0o777);
+    fails("read", "", /state directory must be owner-only/u);
+    chmodSync(dir, 0o700);
     fails("prompt", "1", /not initialized/u);
     symlinkSync(dir, alias);
     await crash("idle-hold", "", { cursor: null, inFlight: null, sessionActive: true });

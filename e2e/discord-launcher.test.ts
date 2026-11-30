@@ -157,7 +157,7 @@ void test("Discord launcher isolates configuration from a child and runs one aut
       });
       assert.deepEqual(sent, { content: "reply:hello", allowed_mentions: { parse: [] } });
       stopAfterSend = false;
-      for (const scenario of ["idle exit", "exit"]) {
+      for (const scenario of ["idle exit", "exit", "test-secret"]) {
         message = scenario;
         sent = undefined;
         const stateDirectory = join(directory, scenario);
@@ -176,7 +176,7 @@ void test("Discord launcher isolates configuration from a child and runs one aut
                 executable: fileURLToPath(new URL("pi-turn-child.txt", import.meta.url)),
               }),
           }),
-          /Pi exited/u,
+          scenario === "test-secret" ? /reply contains the bot token/u : /Pi exited/u,
         );
         const failed = DiscordState.open(stateDirectory, "200:100");
         assert.deepEqual(failed.read(), {
@@ -192,7 +192,7 @@ void test("Discord launcher isolates configuration from a child and runs one aut
     } finally {
       if (workerToken !== undefined) process.env.FLEET_CLAIM_TOKEN = workerToken;
     }
-    assert.equal(message, "exit");
+    assert.equal(message, "test-secret");
     const rpcState = DiscordState.open(join(directory, "rpc-state"), "200:100");
     assert.deepEqual(rpcState.read(), { cursor: "12", inFlight: null, sessionActive: false });
     rpcState.close();

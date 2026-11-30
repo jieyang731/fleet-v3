@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
@@ -37,6 +37,9 @@ export class DiscordState {
     if (scope.length === 0) throw new Error("Bridge scope is required");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const path = realpathSync(directory);
+    const stat = statSync(path);
+    if (!stat.isDirectory() || stat.mode % 0o100 !== 0 || stat.uid !== process.getuid?.())
+      throw new Error("Bridge state directory must be owner-only and owned by the current user");
     const lock = new DatabaseSync(join(path, "owner.sqlite"));
     try {
       lock.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
