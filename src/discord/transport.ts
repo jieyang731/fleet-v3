@@ -45,7 +45,6 @@ export class DiscordTransport {
     });
     if (!response.ok)
       throw new Error(`Discord request failed with HTTP ${String(response.status)}`);
-    if (response.status === 204) return undefined;
     const result: unknown = await response.json();
     return result;
   }
@@ -58,11 +57,16 @@ export class DiscordTransport {
       throw new Error("Discord channel does not match configured guild and channel");
   }
 
+  private async requestMessages(query: string, body?: unknown): Promise<unknown> {
+    await this.validateChannel();
+    return this.request(`/channels/${this.config.channel}/messages${query}`, body);
+  }
+
   public async newestId(): Promise<string> {
     const messages = z
       .array(z.object({ id: snowflake }))
       .max(1)
-      .parse(await this.request(`/channels/${this.config.channel}/messages?limit=1`));
+      .parse(await this.requestMessages("?limit=1"));
     return messages[0]?.id ?? "0";
   }
 
@@ -70,9 +74,7 @@ export class DiscordTransport {
     snowflake.parse(cursor);
     const messages = z
       .array(messageSchema)
-      .parse(
-        await this.request(`/channels/${this.config.channel}/messages?after=${cursor}&limit=10`),
-      );
+      .parse(await this.requestMessages(`?after=${cursor}&limit=10`));
     return messages
       .map((message) => ({
         id: message.id,
@@ -88,7 +90,7 @@ export class DiscordTransport {
   }
 
   public async say(text: string): Promise<void> {
-    await this.request(`/channels/${this.config.channel}/messages`, {
+    await this.requestMessages("", {
       content: text,
       allowed_mentions: { parse: [] },
     });
