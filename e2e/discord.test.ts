@@ -15,7 +15,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
   const server = createServer((request, response) => {
     assert.equal(request.headers.authorization, "Bot test-token");
     response.setHeader("Content-Type", "application/json");
-    if (request.url?.startsWith("/channels/100/messages")) messageRequests += 1;
+    if (request.url?.startsWith("/channels/100/messages") === true) messageRequests += 1;
     const userAgent = request.headers["user-agent"] ?? "";
     if (!/^DiscordBot \(https?:\/\/[^ ,]+, \d+\.\d+\.\d+\)$/u.test(userAgent)) {
       response.writeHead(400).end("{}");
