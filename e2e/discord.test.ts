@@ -103,6 +103,16 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { token: "test-token", channel: "100", guild: "200", allowed: new Set(["0"]) },
     ])
       assert.throws(() => new DiscordTransport(config), { name: "ZodError" });
+    assert.throws(
+      () =>
+        new DiscordTransport({
+          token: "secret\nvalue",
+          channel: "100",
+          guild: "200",
+          allowed: new Set(["300"]),
+        }),
+      { message: "Discord token and user allowlist are required" },
+    );
     assert.deepEqual(await discord.messagesAfter("0"), []);
     emptyHistory = true;
     await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });

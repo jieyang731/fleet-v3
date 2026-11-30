@@ -31,7 +31,7 @@ export class DiscordTransport {
   public constructor(config: DiscordConfig, base = "https://discord.com/api/v10") {
     snowflake.parse(config.channel);
     snowflake.parse(config.guild);
-    if (config.token.trim() === "" || config.allowed.size === 0)
+    if (!/^[\u0021-\u007E]+$/u.test(config.token) || config.allowed.size === 0)
       throw new Error("Discord token and user allowlist are required");
     for (const id of config.allowed) snowflake.parse(id);
     this.config = config;
