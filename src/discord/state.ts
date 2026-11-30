@@ -17,10 +17,12 @@ const stateSchema = z.object({
 export interface DiscordBridgeState {
   readonly cursor: string | null;
   readonly inFlight: string | null;
+  readonly sessionActive: boolean;
 }
 
 export class DiscordState {
   private started: string | null = null;
+  private sessionStarted = false;
   private readonly lock: DatabaseSync;
   private readonly db: DatabaseSync;
   private readonly scope: string;
@@ -49,6 +51,9 @@ export class DiscordState {
             cursor TEXT,
             in_flight TEXT
           );
+          CREATE TABLE IF NOT EXISTS bridge_session (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1)
+          );
         `);
         db.prepare("INSERT OR IGNORE INTO bridge_state VALUES (1, ?, NULL, NULL)").run(scope);
         const owner = new DiscordState(lock, db, scope);
@@ -75,7 +80,30 @@ export class DiscordState {
     if (state.scope !== this.scope) throw new Error("Bridge state belongs to a different scope");
     if (state.inFlight !== null && state.inFlight !== state.cursor)
       throw new Error("Invalid bridge in-flight state");
-    return { cursor: state.cursor, inFlight: state.inFlight };
+    const sessionActive =
+      this.db.prepare("SELECT singleton FROM bridge_session").get() !== undefined;
+    return { cursor: state.cursor, inFlight: state.inFlight, sessionActive };
+  }
+
+  public beginSession(): void {
+    const state = this.read();
+    if (state.sessionActive || state.inFlight !== null)
+      throw new Error("Bridge requires manual recovery");
+    this.db.prepare("INSERT INTO bridge_session VALUES (1)").run();
+    this.sessionStarted = true;
+  }
+
+  public finishSession(): void {
+    if (!this.sessionStarted) throw new Error("Bridge session was not started by this owner");
+    if (this.read().inFlight !== null) throw new Error("Bridge has an in-flight message");
+    this.db.prepare("DELETE FROM bridge_session").run();
+    this.sessionStarted = false;
+  }
+
+  public recoverSession(): void {
+    if (this.sessionStarted) throw new Error("Cannot recover a running bridge session");
+    if (!this.read().sessionActive) throw new Error("Bridge has no session to recover");
+    this.db.prepare("DELETE FROM bridge_session").run();
   }
 
   public initialize(cursor: string): void {
@@ -85,6 +113,7 @@ export class DiscordState {
   }
 
   public advance(id: string, prompt: boolean): void {
+    if (!this.sessionStarted) throw new Error("Bridge session is not started");
     messageIdSchema.parse(id);
     const state = this.read();
     if (state.cursor === null) throw new Error("Bridge cursor is not initialized");
@@ -104,6 +133,7 @@ export class DiscordState {
   }
 
   public recover(id: string): void {
+    if (this.sessionStarted) throw new Error("Cannot recover a running bridge session");
     this.clearInFlight(id);
     this.started = null;
   }
