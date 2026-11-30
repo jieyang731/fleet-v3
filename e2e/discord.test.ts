@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { DiscordTransport } from "../src/discord/transport.ts";
 
-void test("Discord transport validates the channel, filters inbound messages, and suppresses mentions", async () => {
+void test("Discord transport validates the channel, filters inbound messages, and suppresses mentions", async (context) => {
   let guild: string | undefined = "200";
   let failed = false;
   let deliveryStatus = 200;
@@ -93,10 +93,22 @@ void test("Discord transport validates the channel, filters inbound messages, an
   try {
     const address = server.address();
     assert.ok(address !== null && typeof address !== "string");
-    const discord = new DiscordTransport(
-      { token: "test-token", channel: "100", guild: "200", allowed: new Set(["300"]) },
-      `http://127.0.0.1:${String(address.port)}`,
-    );
+    const fetchLoopback = globalThis.fetch;
+    context.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      assert.equal(url.origin, "https://discord.com");
+      assert.ok(url.pathname.startsWith("/api/v10/"));
+      return fetchLoopback(
+        `http://127.0.0.1:${String(address.port)}${url.pathname.slice("/api/v10".length)}${url.search}`,
+        init,
+      );
+    });
+    const discord = new DiscordTransport({
+      token: "test-token",
+      channel: "100",
+      guild: "200",
+      allowed: new Set(["300"]),
+    });
     for (const config of [
       { token: "test-token", channel: "0", guild: "200", allowed: new Set(["300"]) },
       { token: "test-token", channel: "100", guild: "0", allowed: new Set(["300"]) },
