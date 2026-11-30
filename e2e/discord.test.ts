@@ -7,14 +7,18 @@ void test("Discord transport validates the channel, filters inbound messages, an
   let guild: string | undefined = "200";
   let failed = false;
   let deliveryStatus = 200;
-  let deliveryBody = JSON.stringify({ id: "13", channel_id: "100" });
+  let deliveryBody = JSON.stringify({ id: "18446744073709551615", channel_id: "100" });
+  let webhookId: string | null = "500";
   let messageRequests = 0;
   let sent: unknown;
   const server = createServer((request, response) => {
     assert.equal(request.headers.authorization, "Bot test-token");
     response.setHeader("Content-Type", "application/json");
     if (request.url?.startsWith("/channels/100/messages")) messageRequests += 1;
-    if (failed) {
+    const userAgent = request.headers["user-agent"] ?? "";
+    if (!/^DiscordBot \(https?:\/\/[^ ,]+, \d+\.\d+\.\d+\)$/u.test(userAgent)) {
+      response.writeHead(400).end("{}");
+    } else if (failed) {
       response.writeHead(503).end("{}");
     } else if (request.method === "POST" && request.url === "/channels/100/messages") {
       let body = "";
@@ -36,10 +40,12 @@ void test("Discord transport validates the channel, filters inbound messages, an
     ) {
       response.end(
         JSON.stringify([
-          { id: "12", author: { id: "300" }, content: " hello " },
-          { id: "11", author: { id: "999" }, content: "unauthorized" },
-          { id: "10", author: { id: "300", bot: true }, content: "bot" },
-          { id: "9", author: { id: "300" }, webhook_id: "500", content: "webhook" },
+          { id: "12", type: 0, author: { id: "300" }, content: " hello " },
+          { id: "11", type: 0, author: { id: "999" }, content: "unauthorized" },
+          { id: "10", type: 0, author: { id: "300", bot: true }, content: "bot" },
+          { id: "9", type: 0, author: { id: "300" }, webhook_id: webhookId, content: "webhook" },
+          { id: "13", type: 18, author: { id: "300" }, content: "thread title" },
+          { id: "14", type: 19, author: { id: "300" }, content: "reply" },
         ]),
       );
     } else {
@@ -66,7 +72,11 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { id: "10", text: undefined },
       { id: "11", text: undefined },
       { id: "12", text: "hello" },
+      { id: "13", text: undefined },
+      { id: "14", text: "reply" },
     ]);
+    webhookId = null;
+    await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
     await discord.say("@everyone");
     assert.deepEqual(sent, { content: "@everyone", allowed_mentions: { parse: [] } });
     for (const invalidAcknowledgment of [
@@ -74,6 +84,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { id: "13" },
       { channel_id: "100" },
       { id: "invalid", channel_id: "100" },
+      { id: "18446744073709551616", channel_id: "100" },
       { id: "13", channel_id: "101" },
     ]) {
       deliveryBody = JSON.stringify(invalidAcknowledgment);

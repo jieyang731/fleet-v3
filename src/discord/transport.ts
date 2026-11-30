@@ -1,11 +1,15 @@
 import { z } from "zod";
 
-const snowflake = z.string().regex(/^\d{1,25}$/u);
+const snowflake = z
+  .string()
+  .regex(/^\d{1,20}$/u)
+  .refine((id) => id.length < 20 || id <= "18446744073709551615");
 const messageSchema = z.object({
   id: snowflake,
+  type: z.int(),
   content: z.string(),
   author: z.object({ id: snowflake, bot: z.boolean().optional() }),
-  webhook_id: snowflake.nullish(),
+  webhook_id: snowflake.optional(),
 });
 
 export interface DiscordMessage {
@@ -35,7 +39,10 @@ export class DiscordTransport {
   }
 
   private async request(path: string, body?: unknown): Promise<unknown> {
-    const headers: Record<string, string> = { Authorization: `Bot ${this.config.token}` };
+    const headers: Record<string, string> = {
+      Authorization: `Bot ${this.config.token}`,
+      "User-Agent": "DiscordBot (https://github.com/1yian/fleet-v3, 0.1.0)",
+    };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(`${this.base}${path}`, {
       method: body === undefined ? "GET" : "POST",
@@ -79,8 +86,9 @@ export class DiscordTransport {
       .map((message) => ({
         id: message.id,
         text:
+          (message.type === 0 || message.type === 19) &&
           message.author.bot !== true &&
-          (message.webhook_id === null || message.webhook_id === undefined) &&
+          message.webhook_id === undefined &&
           this.config.allowed.has(message.author.id) &&
           message.content.trim() !== ""
             ? message.content.trim()
