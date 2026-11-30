@@ -4,7 +4,20 @@ import { z } from "zod";
 
 const recordSchema = z.object({ type: z.string() }).catchall(z.unknown());
 const messageSchema = z.object({ role: z.string(), content: z.unknown() }).catchall(z.unknown());
-const viewport = fileURLToPath(new URL("../adapters/pi-viewport.ts", import.meta.url));
+const assistantUpdateSchema = z.object({
+  type: z.enum([
+    "text_start",
+    "text_delta",
+    "text_end",
+    "thinking_start",
+    "thinking_delta",
+    "thinking_end",
+    "toolcall_start",
+    "toolcall_delta",
+    "toolcall_end",
+  ]),
+});
+const extension = fileURLToPath(new URL("./pi-turn-extension.ts", import.meta.url));
 
 interface Turn {
   readonly id: string;
@@ -24,7 +37,6 @@ interface Turn {
 
 export interface PiTurnOptions {
   readonly cwd: string;
-  readonly mate: string;
   readonly executable?: string;
   readonly timeoutMs?: number;
 }
@@ -59,12 +71,11 @@ export class PiTurnExecutor {
   private queue: Promise<void> = Promise.resolve();
 
   public constructor(options: PiTurnOptions) {
-    if (!options.mate.trim()) throw new Error("mate is required");
     this.timeoutMs = options.timeoutMs ?? 120_000;
-    if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs < 1) {
-      throw new Error("timeoutMs must be a positive integer");
+    if (!Number.isInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > 2_147_483_647) {
+      throw new Error("timeoutMs must be an integer from 1 to 2147483647");
     }
-    const env: NodeJS.ProcessEnv = { ...process.env, FLEET_MATE: options.mate };
+    const env: NodeJS.ProcessEnv = { ...process.env, FLEET_MATE: "1stmate" };
     delete env.FLEET_CLAIM_TOKEN;
     this.child = spawn(
       options.executable ?? "pi",
@@ -78,7 +89,7 @@ export class PiTurnExecutor {
         "--no-prompt-templates",
         "--no-themes",
         "--extension",
-        viewport,
+        extension,
       ],
       { cwd: options.cwd, env, stdio: "pipe" },
     );
@@ -184,7 +195,7 @@ export class PiTurnExecutor {
     if (event.type === "message_start" && turn.role === undefined) {
       PiTurnExecutor.startMessage(turn, messageSchema.parse(event.message));
     } else if (event.type === "message_update" && turn.role === "assistant") {
-      z.object({ type: z.string() }).parse(event.assistantMessageEvent);
+      assistantUpdateSchema.parse(event.assistantMessageEvent);
     } else if (event.type === "message_end" && turn.role !== undefined) {
       const message = messageSchema.parse(event.message);
       if (message.role !== turn.role) throw new Error("message role changed");

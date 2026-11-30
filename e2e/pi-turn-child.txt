@@ -1,9 +1,17 @@
 #!/bin/sh
 exec node --input-type=commonjs -e '
 const args = process.argv.slice(1);
+const assert = require("node:assert/strict");
 for (const flag of ["--no-extensions", "--no-mcp", "--no-session", "--no-skills", "--no-prompt-templates", "--extension"]) {
   if (!args.includes(flag)) process.exit(2);
 }
+assert.equal(process.env.FLEET_MATE, "1stmate");
+process.env.BOARD_URL = "http://127.0.0.1:4100";
+const handlers = new Map();
+require(args[args.indexOf("--extension") + 1]).default({
+  on: (event, handler) => handlers.set(event, handler),
+});
+assert.deepEqual(handlers.get("cache_warming_decision")({ action: "warm" }), { action: "stop" });
 let buffer = "";
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 process.stdin.setEncoding("utf8");
@@ -36,7 +44,7 @@ process.stdin.on("data", (chunk) => {
       emit({ type: "turn_start" });
     }
     emit({ type: "message_start", message: { role: "assistant", content: [] } });
-    emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ignored" } });
+    emit({ type: "message_update", assistantMessageEvent: { type: command.message === "unknown update" ? "surprise" : "text_delta", delta: "ignored" } });
     const assistant = { role: "assistant", stopReason: command.message === "error" ? "error" : "stop", content: [{ type: "thinking", thinking: "secret" }, { type: "text", text: `reply:${command.message}` }] };
     emit({ type: "message_end", message: assistant });
     emit({ type: "turn_end", message: assistant, toolResults: [] });

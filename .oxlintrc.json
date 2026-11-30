@@ -87,7 +87,11 @@
       }
     },
     {
-      "files": ["src/adapters/pi.ts", "src/adapters/pi-viewport.ts"],
+      "files": [
+        "src/adapters/pi.ts",
+        "src/adapters/pi-viewport.ts",
+        "src/discord/pi-turn-extension.ts"
+      ],
       "rules": {
         "import/no-default-export": "off"
       }

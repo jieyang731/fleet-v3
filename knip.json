@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": ["src/adapters/pi.ts", "e2e/**/*.test.ts"],
+  "entry": ["src/adapters/pi.ts", "src/discord/pi-turn-extension.ts", "e2e/**/*.test.ts"],
   "project": ["src/**/*.ts", "e2e/**/*.ts"],
   "ignoreBinaries": ["herdr"]
 }

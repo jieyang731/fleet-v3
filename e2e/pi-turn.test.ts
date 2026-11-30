@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 import { PiTurnExecutor } from "../src/discord/pi-turn.ts";
 
 const executable = fileURLToPath(new URL("pi-turn-child.txt", import.meta.url));
-const create = () =>
-  new PiTurnExecutor({ cwd: process.cwd(), mate: "1stmate", executable, timeoutMs: 1000 });
+const create = (timeoutMs = 1000) => new PiTurnExecutor({ cwd: process.cwd(), executable, timeoutMs });
 
 void test("Pi turns serialize on a dedicated child and fail closed on ambiguity", async () => {
+  assert.throws(() => create(2_147_483_648), /timeoutMs/u);
   const executor = create();
   try {
     assert.deepEqual(
@@ -21,7 +21,15 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
   } finally {
     executor.close();
   }
-  for (const scenario of ["queued", "mismatch", "unknown", "error", "exit", "timeout"]) {
+  for (const scenario of [
+    "queued",
+    "mismatch",
+    "unknown",
+    "unknown update",
+    "error",
+    "exit",
+    "timeout",
+  ]) {
     const child = create();
     try {
       await assert.rejects(child.prompt(scenario));
