@@ -43,7 +43,13 @@ void test("Discord transport validates the channel, filters inbound messages, an
         JSON.stringify([
           { id: "12", channel_id: "100", type: 0, author: { id: "300" }, content: " hello " },
           { id: "11", channel_id: "100", type: 0, author: { id: "999" }, content: "unauthorized" },
-          { id: "10", channel_id: "100", type: 0, author: { id: "300", bot: true }, content: "bot" },
+          {
+            id: "10",
+            channel_id: "100",
+            type: 0,
+            author: { id: "300", bot: true },
+            content: "bot",
+          },
           {
             id: "9",
             channel_id: "100",
@@ -53,7 +59,13 @@ void test("Discord transport validates the channel, filters inbound messages, an
             content: "webhook",
           },
           { id: "13", channel_id: "100", type: 18, author: { id: "300" }, content: "thread title" },
-          { id: "14", channel_id: historyChannel, type: 19, author: { id: "300" }, content: "reply" },
+          {
+            id: "14",
+            channel_id: historyChannel,
+            type: 19,
+            author: { id: "300" },
+            content: "reply",
+          },
         ]),
       );
     } else {
@@ -110,7 +122,10 @@ void test("Discord transport validates the channel, filters inbound messages, an
     guild = "201";
     const previousMessageRequests = messageRequests;
     await assert.rejects(discord.newestId(), /does not match configured guild and channel/u);
-    await assert.rejects(discord.messagesAfter("8"), /does not match configured guild and channel/u);
+    await assert.rejects(
+      discord.messagesAfter("8"),
+      /does not match configured guild and channel/u,
+    );
     await assert.rejects(discord.say("blocked"), /does not match configured guild and channel/u);
     guild = undefined;
     await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
