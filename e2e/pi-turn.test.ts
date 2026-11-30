@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { PiTurnExecutor } from "../src/discord/pi-turn.ts";
 
 const executable = fileURLToPath(new URL("pi-turn-child.txt", import.meta.url));
-const create = (timeoutMs = 1000) => new PiTurnExecutor({ cwd: process.cwd(), executable, timeoutMs });
+const create = (timeoutMs = 1000) =>
+  new PiTurnExecutor({ cwd: process.cwd(), executable, timeoutMs });
 
 void test("Pi turns serialize on a dedicated child and fail closed on ambiguity", async () => {
   assert.throws(() => create(2_147_483_648), /timeoutMs/u);
@@ -29,7 +30,19 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
       ["reply:first\u2028line", "reply:tools", "reply:second"],
     );
   } finally {
-    executor.close();
+    const closing = executor.close();
+    assert.equal(
+      await Promise.race([
+        closing.then(() => "exited"),
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve("waiting");
+          }, 20);
+        }),
+      ]),
+      "waiting",
+    );
+    assert.deepEqual(await closing, { expected: true });
   }
   const failures = {
     queued: /Invalid or unexpected Pi event:[\s\S]*started/u,
@@ -40,7 +53,10 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
     "late response": /run event before prompt response/u,
     "tools wrong end": /unexpected tool identity/u,
     "tools wrong result": /tool result changed/u,
-    "tools missing summary": /missing turn tool results/u,
+    "tools missing summary": /turn tool results mismatch/u,
+    "tools changed arguments": /turn assistant mismatch/u,
+    "tools changed result": /turn tool results mismatch/u,
+    "tools reordered turn results": /turn tool results mismatch/u,
     "tools omitted from run summary": /run summary length mismatch/u,
     "tools reordered in run summary": /run summary toolResult mismatch/u,
     "wrong summary prompt": /run summary prompt mismatch/u,
@@ -56,8 +72,23 @@ void test("Pi turns serialize on a dedicated child and fail closed on ambiguity"
       assert.ok(first instanceof Error, `Expected ${scenario} to reject`);
       assert.match(first.message, expected, scenario);
       await assert.rejects(child.prompt("after failure"), (error: unknown) => error === first);
+      assert.equal(await child.failed, first);
+      assert.deepEqual(await child.exited, { expected: false, error: first });
     } finally {
-      child.close();
+      await child.close();
     }
   }
+  const idle = create();
+  assert.equal(await idle.prompt("idle exit"), "reply:idle exit");
+  const failure = await idle.failed;
+  assert.match(failure.message, /^Pi exited \(3\)$/u);
+  assert.deepEqual(await idle.exited, { expected: false, error: failure });
+  assert.deepEqual(await idle.close(), { expected: false, error: failure });
+  const missing = new PiTurnExecutor({ cwd: process.cwd(), executable: "/nonexistent/pi" });
+  const spawnError = await missing.failed;
+  assert.deepEqual(await missing.exited, { expected: false, error: spawnError });
+  const closingMissing = new PiTurnExecutor({ cwd: process.cwd(), executable: "/nonexistent/pi" });
+  const closingExit = closingMissing.close();
+  const closingError = await closingMissing.failed;
+  assert.deepEqual(await closingExit, { expected: false, error: closingError });
 });

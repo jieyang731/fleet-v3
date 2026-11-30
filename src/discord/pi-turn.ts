@@ -19,7 +19,7 @@ const assistantUpdateSchema = z.object({
     "toolcall_end",
   ]),
 });
-const extension = fileURLToPath(new URL("./pi-turn-extension.ts", import.meta.url));
+const extension = fileURLToPath(new URL("pi-turn-extension.ts", import.meta.url));
 
 interface ToolCall {
   readonly name: string;
@@ -39,6 +39,8 @@ interface Turn {
   readonly reject: (error: Error) => void;
   readonly timer: NodeJS.Timeout;
   readonly messages: z.infer<typeof messageSchema>[];
+  turnAssistant?: z.infer<typeof messageSchema>;
+  turnResults: z.infer<typeof messageSchema>[];
   accepted: boolean;
   started: boolean;
   inTurn: boolean;
@@ -80,7 +82,7 @@ function assistantReply(message: z.infer<typeof messageSchema>): AssistantReply 
     if (tools.has(id)) throw new Error("duplicate tool call");
     tools.set(id, { name, state: "requested" });
   }
-  if ((reason === "toolUse") !== (tools.size > 0)) throw new Error("unexpected tool calls");
+  if ((reason === "toolUse") !== tools.size > 0) throw new Error("unexpected tool calls");
   return { text, reason, tools };
 }
 
@@ -91,29 +93,20 @@ function toolCall(tools: ReadonlyMap<string, ToolCall> | undefined, identity: un
   return call;
 }
 
-function confirmAssistant(
-  message: z.infer<typeof messageSchema>,
-  expected: AssistantReply,
-): AssistantReply {
-  if (message.role !== "assistant") throw new Error("missing assistant summary");
-  const assistant = assistantReply(message);
-  if (
-    assistant.reason !== expected.reason ||
-    assistant.text !== expected.text ||
-    assistant.tools.size !== expected.tools.size
-  )
-    throw new Error("assistant summary mismatch");
-  for (const [id, call] of expected.tools) {
-    if (assistant.tools.get(id)?.name !== call.name) throw new Error("tool call summary mismatch");
-  }
-  return assistant;
-}
+export type PiExit =
+  | { readonly expected: true }
+  | { readonly expected: false; readonly error: Error };
 
 export class PiTurnExecutor {
+  public readonly failed: Promise<Error>;
+  public readonly exited: Promise<PiExit>;
+  private readonly notifyFailure: (error: Error) => void;
+  private readonly notifyExit: (exit: PiExit) => void;
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly timeoutMs: number;
   private buffer = "";
   private failure?: Error;
+  private closing = false;
   private current: Turn | undefined;
   private sequence = 0;
   private queue: Promise<void> = Promise.resolve();
@@ -126,6 +119,16 @@ export class PiTurnExecutor {
     if (!Number.isInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > 2_147_483_647) {
       throw new Error("timeoutMs must be an integer from 1 to 2147483647");
     }
+    let notifyFailure!: (error: Error) => void;
+    let notifyExit!: (exit: PiExit) => void;
+    this.failed = new Promise((resolve) => {
+      notifyFailure = resolve;
+    });
+    this.exited = new Promise((resolve) => {
+      notifyExit = resolve;
+    });
+    this.notifyFailure = notifyFailure;
+    this.notifyExit = notifyExit;
     const env: NodeJS.ProcessEnv = { ...process.env, FLEET_MATE: "1stmate" };
     this.child = spawn(
       options.executable ?? "pi",
@@ -149,6 +152,10 @@ export class PiTurnExecutor {
     });
     this.child.stderr.resume();
     this.child.on("error", (error) => {
+      if (this.closing) {
+        this.closing = false;
+        delete this.failure;
+      }
       this.fail(error);
     });
     this.child.stdin.on("error", (error) => {
@@ -158,7 +165,15 @@ export class PiTurnExecutor {
       this.fail(error);
     });
     this.child.on("exit", (code, signal) => {
-      this.fail(new Error(`Pi exited (${code ?? signal})`));
+      if (!this.closing) this.fail(new Error(`Pi exited (${code ?? signal})`));
+    });
+    this.child.on("close", () => {
+      if (this.closing) this.notifyExit({ expected: true });
+      else {
+        const error = this.failure ?? new Error("Pi closed unexpectedly");
+        this.fail(error);
+        this.notifyExit({ expected: false, error });
+      }
     });
   }
 
@@ -168,8 +183,12 @@ export class PiTurnExecutor {
     return task;
   }
 
-  public close(): void {
-    this.fail(new Error("Pi executor closed"));
+  public close(): Promise<PiExit> {
+    if (this.failure === undefined) {
+      this.closing = true;
+      this.fail(new Error("Pi executor closed"));
+    }
+    return this.exited;
   }
 
   private run(prompt: string): Promise<string> {
@@ -186,6 +205,7 @@ export class PiTurnExecutor {
         reject,
         timer,
         messages: [],
+        turnResults: [],
         accepted: false,
         started: false,
         inTurn: false,
@@ -209,7 +229,7 @@ export class PiTurnExecutor {
         this.event(recordSchema.parse(value));
       }
       const turn = this.current;
-      if (turn?.settled) {
+      if (turn?.settled === true) {
         if (this.buffer.length > 0) throw new Error("trailing data after prompt completion");
         if (!turn.userSeen || turn.lastAssistant?.reason !== "stop")
           throw new Error("Pi did not complete successfully");
@@ -255,10 +275,14 @@ export class PiTurnExecutor {
       if (message.role !== turn.role) throw new Error("message role changed");
       if (message.role === "user" && !matchesPrompt(message.content, turn.prompt))
         throw new Error("prompt changed");
-      if (message.role === "assistant") turn.lastAssistant = assistantReply(message);
+      if (message.role === "assistant") {
+        turn.lastAssistant = assistantReply(message);
+        turn.turnAssistant = message;
+      }
       if (message.role === "toolResult") {
         if (message.toolCallId !== turn.toolResultId) throw new Error("tool result changed");
         toolCall(turn.lastAssistant?.tools, message).state = "reported";
+        turn.turnResults.push(message);
         delete turn.toolResultId;
       }
       turn.messages.push(message);
@@ -296,6 +320,8 @@ export class PiTurnExecutor {
       if (turn.lastAssistant !== undefined && turn.lastAssistant.reason !== "toolUse")
         throw new Error("unexpected continuation");
       turn.inTurn = true;
+      turn.turnResults = [];
+      delete turn.turnAssistant;
       delete turn.lastAssistant;
     } else if (event.type.startsWith("tool_execution_")) {
       PiTurnExecutor.toolEvent(turn, event);
@@ -305,19 +331,13 @@ export class PiTurnExecutor {
       turn.role === undefined &&
       turn.lastAssistant !== undefined
     ) {
-      const assistant = confirmAssistant(messageSchema.parse(event.message), turn.lastAssistant);
-      const tools = turn.lastAssistant.tools;
-      for (const call of tools.values()) {
+      if (!isDeepStrictEqual(event.message, turn.turnAssistant))
+        throw new Error("turn assistant mismatch");
+      if (!isDeepStrictEqual(event.toolResults, turn.turnResults))
+        throw new Error("turn tool results mismatch");
+      for (const call of turn.lastAssistant.tools.values()) {
         if (call.state !== "reported") throw new Error("incomplete tool call");
       }
-      const results = z
-        .array(toolIdentitySchema.extend({ role: z.literal("toolResult") }))
-        .parse(event.toolResults);
-      for (const result of results) {
-        toolCall(assistant.tools, result);
-        assistant.tools.delete(result.toolCallId);
-      }
-      if (assistant.tools.size > 0) throw new Error("missing turn tool results");
       turn.inTurn = false;
     } else {
       PiTurnExecutor.endEvent(turn, event);
@@ -370,6 +390,7 @@ export class PiTurnExecutor {
   private fail(error: Error): void {
     if (this.failure !== undefined) return;
     this.failure = error;
+    if (!this.closing) this.notifyFailure(error);
     if (this.current !== undefined) {
       clearTimeout(this.current.timer);
       this.current.reject(error);

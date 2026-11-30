@@ -15,6 +15,7 @@ require(args[args.indexOf("--extension") + 1]).default({
 assert.deepEqual(handlers.get("cache_warming_decision")({ action: "warm" }), { action: "stop" });
 let buffer = "";
 let busy = false;
+process.on("SIGTERM", () => setTimeout(() => process.exit(0), 80));
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -38,7 +39,7 @@ process.stdin.on("data", (chunk) => {
     emit({ type: "message_end", message: user });
     if (command.message === "unknown") { emit({ type: "surprise" }); continue; }
     if (command.message.startsWith("tools")) {
-      const intermediate = { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "intermediate" }, { type: "toolCall", id: "t", name: "read" }, { type: "toolCall", id: "u", name: "ls" }] };
+      const intermediate = { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "intermediate" }, { type: "toolCall", id: "t", name: "read", arguments: { path: "one" } }, { type: "toolCall", id: "u", name: "ls", arguments: {} }] };
       emit({ type: "message_start", message: { role: "assistant", content: [] } });
       emit({ type: "message_end", message: intermediate });
       emit({ type: "tool_execution_start", toolCallId: "t", toolName: "read" });
@@ -46,13 +47,20 @@ process.stdin.on("data", (chunk) => {
       emit({ type: "tool_execution_update", toolCallId: "t", toolName: "read" });
       emit({ type: "tool_execution_end", toolCallId: "u", toolName: "ls" });
       emit({ type: "tool_execution_end", toolCallId: command.message === "tools wrong end" ? "other" : "t", toolName: "read" });
-      const result = { role: "toolResult", content: [], toolCallId: "t", toolName: "read" };
-      const other = { role: "toolResult", content: [], toolCallId: "u", toolName: "ls" };
+      const result = { role: "toolResult", content: [{ type: "text", text: "first" }], toolCallId: "t", toolName: "read" };
+      const other = { role: "toolResult", content: [{ type: "text", text: "second" }], toolCallId: "u", toolName: "ls" };
       emit({ type: "message_start", message: result });
       emit({ type: "message_end", message: command.message === "tools wrong result" ? other : result });
       emit({ type: "message_start", message: other });
       emit({ type: "message_end", message: other });
-      emit({ type: "turn_end", message: intermediate, toolResults: command.message === "tools missing summary" ? [result] : [result, other] });
+      const summaryAssistant = command.message === "tools changed arguments"
+        ? { ...intermediate, content: [intermediate.content[0], { ...intermediate.content[1], arguments: { path: "other" } }, intermediate.content[2]] }
+        : intermediate;
+      let summaryResults = [result, other];
+      if (command.message === "tools missing summary") summaryResults = [result];
+      if (command.message === "tools changed result") summaryResults = [{ ...result, content: [{ type: "text", text: "changed" }] }, other];
+      if (command.message === "tools reordered turn results") summaryResults = [other, result];
+      emit({ type: "turn_end", message: summaryAssistant, toolResults: summaryResults });
       messages.push(intermediate, result, other);
       emit({ type: "turn_start" });
     }
@@ -76,6 +84,7 @@ process.stdin.on("data", (chunk) => {
       busy = false;
       if (command.message === "surprise before settlement") emit({ type: "surprise" });
       emit({ type: "agent_settled", aborted: false });
+      if (command.message === "idle exit") setTimeout(() => process.exit(3), 50);
       if (lateResponse) emit(response);
     };
     if (command.id === "1" && command.message === "first\u2028line") {
