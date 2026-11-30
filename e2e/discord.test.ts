@@ -6,13 +6,16 @@ import { DiscordTransport } from "../src/discord/transport.ts";
 void test("Discord transport validates the channel, filters inbound messages, and suppresses mentions", async () => {
   let guild: string | undefined = "200";
   let failed = false;
+  let deliveryStatus = 200;
+  let messageRequests = 0;
   let sent: unknown;
   const server = createServer((request, response) => {
     assert.equal(request.headers.authorization, "Bot test-token");
     response.setHeader("Content-Type", "application/json");
+    if (request.url?.startsWith("/channels/100/messages")) messageRequests += 1;
     if (failed) {
       response.writeHead(503).end("{}");
-    } else if (request.method === "POST") {
+    } else if (request.method === "POST" && request.url === "/channels/100/messages") {
       let body = "";
       request.setEncoding("utf8");
       request.on("data", (chunk: string) => {
@@ -20,13 +23,16 @@ void test("Discord transport validates the channel, filters inbound messages, an
       });
       request.on("end", () => {
         sent = JSON.parse(body) as unknown;
-        response.end("{}");
+        response.writeHead(deliveryStatus).end(deliveryStatus === 204 ? undefined : "{}");
       });
-    } else if (request.url === "/channels/100") {
+    } else if (request.method === "GET" && request.url === "/channels/100") {
       response.end(JSON.stringify({ id: "100", guild_id: guild, type: 0 }));
-    } else if (request.url === "/channels/100/messages?limit=1") {
+    } else if (request.method === "GET" && request.url === "/channels/100/messages?limit=1") {
       response.end(JSON.stringify([{ id: "12" }]));
-    } else {
+    } else if (
+      request.method === "GET" &&
+      request.url === "/channels/100/messages?after=8&limit=10"
+    ) {
       response.end(
         JSON.stringify([
           { id: "12", author: { id: "300" }, content: " hello " },
@@ -35,6 +41,8 @@ void test("Discord transport validates the channel, filters inbound messages, an
           { id: "9", author: { id: "300" }, webhook_id: "500", content: "webhook" },
         ]),
       );
+    } else {
+      response.writeHead(404).end("{}");
     }
   });
   await new Promise<void>((resolve) => {
@@ -47,7 +55,10 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { token: "test-token", channel: "100", guild: "200", allowed: new Set(["300"]) },
       `http://127.0.0.1:${String(address.port)}`,
     );
-    await discord.validateChannel();
+    guild = "201";
+    await assert.rejects(discord.newestId(), /does not match configured guild and channel/u);
+    assert.equal(messageRequests, 0);
+    guild = "200";
     assert.equal(await discord.newestId(), "12");
     assert.deepEqual(await discord.messagesAfter("8"), [
       { id: "9", text: undefined },
@@ -57,13 +68,19 @@ void test("Discord transport validates the channel, filters inbound messages, an
     ]);
     await discord.say("@everyone");
     assert.deepEqual(sent, { content: "@everyone", allowed_mentions: { parse: [] } });
+    deliveryStatus = 204;
+    await assert.rejects(discord.say("unacknowledged"), SyntaxError);
     guild = "201";
+    const previousMessageRequests = messageRequests;
     await assert.rejects(discord.validateChannel());
+    await assert.rejects(discord.newestId(), /does not match configured guild and channel/u);
+    await assert.rejects(discord.messagesAfter("8"), /does not match configured guild and channel/u);
+    await assert.rejects(discord.say("blocked"), /does not match configured guild and channel/u);
+    assert.equal(messageRequests, previousMessageRequests);
     guild = undefined;
     await assert.rejects(discord.validateChannel());
     failed = true;
-    await assert.rejects(discord.messagesAfter("12"));
-    await assert.rejects(discord.validateChannel());
+    await assert.rejects(discord.messagesAfter("8"), /HTTP 503/u);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => {
