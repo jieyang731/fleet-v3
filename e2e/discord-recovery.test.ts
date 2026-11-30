@@ -12,6 +12,26 @@ import { DiscordState } from "../src/discord/state.ts";
 void test("Discord session closes cleanly or requires explicit recovery on an idle executor failure", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fleet-discord-session-"));
   try {
+    const alreadyStopped = new AbortController();
+    alreadyStopped.abort();
+    await assert.rejects(
+      runDiscordSession({
+        state: DiscordState.open(dir, "200:100"),
+        transport: {
+          newestId: () => Promise.resolve("10"),
+          messagesAfter: () => Promise.resolve([]),
+          say: () => Promise.resolve(),
+        },
+        startExecutor: () => {
+          throw new Error("unexpected executor");
+        },
+        signal: alreadyStopped.signal,
+        pollIntervalMs: 10,
+      }),
+      /already stopped/u,
+    );
+    const released = DiscordState.open(dir, "200:100");
+    released.close();
     const abort = new AbortController();
     const sent: string[] = [];
     let shutdown = false;

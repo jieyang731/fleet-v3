@@ -56,6 +56,7 @@ export interface PiTurnOptions {
   readonly cwd: string;
   readonly executable?: string;
   readonly timeoutMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 function matchesPrompt(content: unknown, prompt: string): boolean {
@@ -129,7 +130,7 @@ export class PiTurnExecutor {
     });
     this.notifyFailure = notifyFailure;
     this.notifyExit = notifyExit;
-    const env: NodeJS.ProcessEnv = { ...process.env, FLEET_MATE: "1stmate" };
+    const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env), FLEET_MATE: "1stmate" };
     this.child = spawn(
       options.executable ?? "pi",
       [

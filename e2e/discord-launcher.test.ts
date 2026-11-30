@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { launchDiscordBridge } from "../src/discord/launcher.ts";
+import { fileURLToPath } from "node:url";
+import { launchDiscordBridge, startPiBridgeExecutor } from "../src/discord/launcher.ts";
 import { DiscordState } from "../src/discord/state.ts";
 
 void test("Discord launcher isolates configuration from a child and runs one authorized turn", async (context) => {
@@ -17,7 +18,9 @@ void test("Discord launcher isolates configuration from a child and runs one aut
     "BRIDGE_BOT_TOKEN=test-secret\nBRIDGE_CHANNEL_ID=100\nBRIDGE_GUILD_ID=200\nBRIDGE_ALLOWED_USER_IDS=300\n",
     { mode: 0o600 },
   );
-  const abort = new AbortController();
+  let abort = new AbortController();
+  let message = "hello";
+  let stopAfterSend = true;
   let sent: unknown;
   const server = createServer((request, response) => {
     assert.equal(request.headers.authorization, "Bot test-secret");
@@ -39,7 +42,7 @@ void test("Discord launcher isolates configuration from a child and runs one aut
       "/channels/100/messages?limit=1": [{ id: "10", channel_id: "100" }],
       "/channels/100/messages?after=10&limit=10": [
         { id: "11", channel_id: "100", type: 0, author: { id: "999" }, content: "ignored" },
-        { id: "12", channel_id: "100", type: 0, author: { id: "300" }, content: "hello" },
+        { id: "12", channel_id: "100", type: 0, author: { id: "300" }, content: message },
       ],
     };
     if (request.method === "POST" && request.url === "/channels/100/messages") {
@@ -51,9 +54,10 @@ void test("Discord launcher isolates configuration from a child and runs one aut
       request.on("end", () => {
         sent = JSON.parse(body) as unknown;
         response.end(JSON.stringify({ id: "13", channel_id: "100" }));
-        setTimeout(() => {
-          abort.abort();
-        }, 10);
+        if (stopAfterSend)
+          setTimeout(() => {
+            abort.abort();
+          }, 10);
       });
     } else if (request.url !== undefined && request.url in staticResponses) {
       response.end(JSON.stringify(staticResponses[request.url]));
@@ -131,6 +135,67 @@ void test("Discord launcher isolates configuration from a child and runs one aut
     const state = DiscordState.open(join(directory, "state"), "200:100");
     assert.deepEqual(state.read(), { cursor: "12", inFlight: null, sessionActive: false });
     state.close();
+
+    abort = new AbortController();
+    sent = undefined;
+    const workerToken = process.env.FLEET_CLAIM_TOKEN;
+    delete process.env.FLEET_CLAIM_TOKEN;
+    try {
+      await launchDiscordBridge({
+        configPath,
+        stateDirectory: join(directory, "rpc-state"),
+        cwd: directory,
+        boardUrl: "http://127.0.0.1:4100",
+        signal: abort.signal,
+        pollIntervalMs: 100,
+        environment: { PATH: process.env.PATH, BRIDGE_BOT_TOKEN: "test-secret" },
+        startExecutor: (options) =>
+          startPiBridgeExecutor({
+            ...options,
+            executable: fileURLToPath(new URL("pi-turn-child.txt", import.meta.url)),
+          }),
+      });
+      assert.deepEqual(sent, { content: "reply:hello", allowed_mentions: { parse: [] } });
+      stopAfterSend = false;
+      for (const scenario of ["idle exit", "exit"]) {
+        message = scenario;
+        sent = undefined;
+        const stateDirectory = join(directory, scenario);
+        await assert.rejects(
+          launchDiscordBridge({
+            configPath,
+            stateDirectory,
+            cwd: directory,
+            boardUrl: "http://127.0.0.1:4100",
+            signal: new AbortController().signal,
+            pollIntervalMs: 10_000,
+            environment: { PATH: process.env.PATH },
+            startExecutor: (options) =>
+              startPiBridgeExecutor({
+                ...options,
+                executable: fileURLToPath(new URL("pi-turn-child.txt", import.meta.url)),
+              }),
+          }),
+          /Pi exited/u,
+        );
+        const failed = DiscordState.open(stateDirectory, "200:100");
+        assert.deepEqual(failed.read(), {
+          cursor: "12",
+          inFlight: scenario === "exit" ? "12" : null,
+          sessionActive: true,
+        });
+        failed.close();
+        if (scenario === "idle exit")
+          assert.deepEqual(sent, { content: "reply:idle exit", allowed_mentions: { parse: [] } });
+        else assert.equal(sent, undefined);
+      }
+    } finally {
+      if (workerToken !== undefined) process.env.FLEET_CLAIM_TOKEN = workerToken;
+    }
+    assert.equal(message, "exit");
+    const rpcState = DiscordState.open(join(directory, "rpc-state"), "200:100");
+    assert.deepEqual(rpcState.read(), { cursor: "12", inFlight: null, sessionActive: false });
+    rpcState.close();
   } finally {
     await new Promise<void>((resolve) => {
       server.close(() => {

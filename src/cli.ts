@@ -41,6 +41,7 @@ import {
   createLineWriter,
 } from "./board/wake.ts";
 import { extractMateParents, loadFleetConfig, type FleetConfig } from "./config.ts";
+import { launchDiscordBridge, startPiBridgeExecutor } from "./discord/launcher.ts";
 import { recoverDiscordSession } from "./discord/session.ts";
 import { DiscordState } from "./discord/state.ts";
 import { diagnoseMate, ensureMatesUp, listMates, runMateChat, stopMates } from "./mates.ts";
@@ -76,6 +77,7 @@ Usage:
   fleet watch [flags]          Stream filtered mate wakes as NDJSON or POST to a webhook
   fleet channel [flags]        Run a stdio Claude Code Channel MCP server for a mate
   fleet events [flags]         Serve an MCP Events wake endpoint (no tools) for ChatGPT Dots
+  fleet discord [flags]        Run the opt-in dedicated 1stmate Discord viewport
   fleet discord-state [flags]  Inspect or recover local Discord bridge state
   fleet web [flags]            Serve a standalone Kanban viewport proxying to the Card Server
   fleet init [flags]           Create fleet.yaml from fleet.example.yaml
@@ -332,6 +334,66 @@ Flags:
   --allow-local-callbacks  Development only: accept http and private-address callback URLs
 Event:
   card.wake                Payload { mate, eventType, summary, cardId?, actor? }; re-read the card with \`fleet view <cardId> --full\``;
+
+const DISCORD_HELP = `fleet discord - run a dedicated 1stmate Discord viewport
+Usage:
+  fleet discord --config <private-env-file> --state <directory> --cwd <mate-directory> --board-url <url>
+Notes:
+  Run only one bridge for this bot and channel on one host, always using the same state directory.
+  This is a separate Pi session, not an attachment to fleet chat or a Herdr pane.
+  The Pi child runs as the same OS user and can access that user's files, including the config file.`;
+
+async function discordCommand(args: readonly string[]): Promise<string> {
+  const parsed = parseStrictFlags(
+    "fleet discord",
+    args,
+    {
+      config: { type: "string", required: true },
+      state: { type: "string", required: true },
+      cwd: { type: "string", required: true },
+      "board-url": { type: "string", required: true },
+    },
+    DISCORD_HELP,
+  );
+  const configPath = stringFlag(parsed.values, "config");
+  const stateDirectory = stringFlag(parsed.values, "state");
+  const cwd = stringFlag(parsed.values, "cwd");
+  const boardUrl = stringFlag(parsed.values, "board-url");
+  if (
+    parsed.positionals.length > 0 ||
+    configPath === undefined ||
+    configPath === "" ||
+    stateDirectory === undefined ||
+    stateDirectory === "" ||
+    cwd === undefined ||
+    cwd === "" ||
+    boardUrl === undefined ||
+    boardUrl === ""
+  )
+    throw new AxiError("Invalid Discord arguments", "VALIDATION_ERROR", [DISCORD_HELP]);
+  const controller = new AbortController();
+  const stop = (): void => {
+    controller.abort();
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    await launchDiscordBridge({
+      configPath,
+      stateDirectory,
+      cwd,
+      boardUrl,
+      signal: controller.signal,
+      pollIntervalMs: 3000,
+      environment: process.env,
+      startExecutor: startPiBridgeExecutor,
+    });
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
+  return "";
+}
 
 const DISCORD_STATE_HELP = `fleet discord-state - inspect or manually recover a local Discord bridge state
 Usage:
@@ -714,12 +776,15 @@ export async function runFleetCli(options: RunFleetCliOptions = {}): Promise<voi
   const first = argv[0];
   const rest = argv.slice(1);
   const bypassesAxi =
-    ((first === "watch" || first === "channel" || first === "events") && !hasHelpFlag(rest)) ||
+    ((first === "watch" || first === "channel" || first === "events" || first === "discord") &&
+      !hasHelpFlag(rest)) ||
     (first === "chat" && !hasHelpFlag(splitPassthroughArgs(rest).head));
   if (bypassesAxi) {
     try {
       if (first === "chat") {
         await chatCommand(rest, options);
+      } else if (first === "discord") {
+        await discordCommand(rest);
       } else {
         const ctx = boardContext(options);
         if (first === "watch") await watchCommand(rest, ctx);
@@ -756,6 +821,7 @@ export async function runFleetCli(options: RunFleetCliOptions = {}): Promise<voi
       if (cmd === "events") return EVENTS_HELP;
       if (cmd === "chat") return CHAT_HELP;
       if (cmd === "doctor") return DOCTOR_HELP;
+      if (cmd === "discord") return DISCORD_HELP;
       if (cmd === "discord-state") return DISCORD_STATE_HELP;
       return COMMAND_HELP[cmd];
     },
@@ -799,6 +865,7 @@ export async function runFleetCli(options: RunFleetCliOptions = {}): Promise<voi
       watch: watchCommand,
       channel: channelCommand,
       events: eventsCommand,
+      discord: discordCommand,
       "discord-state": discordStateCommand,
       web: webCommand,
     },

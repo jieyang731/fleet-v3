@@ -1,7 +1,24 @@
 import { readDiscordConfig } from "./config.ts";
+import { PiTurnExecutor } from "./pi-turn.ts";
 import { runDiscordSession, type BridgeExecutor, type BridgeTransport } from "./session.ts";
 import { DiscordState } from "./state.ts";
 import { DiscordTransport, type DiscordConfig } from "./transport.ts";
+
+export function startPiBridgeExecutor(options: {
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly executable?: string;
+}): BridgeExecutor {
+  const executor = new PiTurnExecutor(options);
+  return {
+    failure: executor.failed,
+    prompt: (text) => executor.prompt(text),
+    shutdown: async () => {
+      const result = await executor.close();
+      if (!result.expected) throw result.error;
+    },
+  };
+}
 
 export async function launchDiscordBridge(options: {
   readonly configPath: string;
@@ -19,6 +36,10 @@ export async function launchDiscordBridge(options: {
 }): Promise<void> {
   if (options.environment.FLEET_CLAIM_TOKEN !== undefined)
     throw new Error("Discord bridge cannot run as a Fleet worker");
+  if (!URL.canParse(options.boardUrl)) throw new Error("Discord bridge requires a valid board URL");
+  const boardUrl = new URL(options.boardUrl);
+  if (!["http:", "https:"].includes(boardUrl.protocol) || boardUrl.username || boardUrl.password)
+    throw new Error("Discord bridge requires an HTTP board URL without credentials");
   const config = readDiscordConfig(options.configPath);
   const transport = options.createTransport?.(config) ?? new DiscordTransport(config);
   const env = Object.fromEntries(
