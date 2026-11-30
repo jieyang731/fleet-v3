@@ -50,3 +50,7 @@ FLEET_MATE=1stmate BOARD_URL=http://127.0.0.1:4100 pi --mode rpc --no-session --
 ```
 
 This is a separate session, not an attachment to another conversation. Do not load the normal Fleet adapter or other extensions that inject messages into the same process. The extension does not isolate the process from other resources or prevent tool side effects. The viewport must control its own Pi process, serialize prompts, and handle ambiguous RPC events. This is not a Discord bridge and does not provide authentication, routing, locking, or delivery guarantees.
+
+The Discord transport is incomplete and must stay unwired until an opt-in launcher can load private configuration without exposing secrets, acquire exclusive session ownership, post only replies to Discord-originated turns, and avoid replaying in-flight prompts after a crash.
+
+Before recording a startup cursor or polling, the launcher must verify that the bot can read channel history and receive ordinary message content. An empty history or empty message content does not establish either capability. Before forwarding any reply, the launcher must ensure that everyone who can read the destination channel is approved to receive Fleet context. The inbound author allowlist does not restrict who can read a channel reply.

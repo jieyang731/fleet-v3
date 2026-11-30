@@ -55,7 +55,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
       }
       response.end(
         JSON.stringify([
-          { id: "12", channel_id: "100", type: 0, author: { id: "300" }, content: " hello " },
+          { id: "12", channel_id: "100", type: 0, author: { id: "300" }, content: "  hello\n" },
           { id: "11", channel_id: "100", type: 0, author: { id: "999" }, content: "unauthorized" },
           {
             id: "10",
@@ -78,8 +78,9 @@ void test("Discord transport validates the channel, filters inbound messages, an
             channel_id: historyChannel,
             type: 19,
             author: { id: "300" },
-            content: "reply",
+            content: " reply ",
           },
+          { id: "15", channel_id: "100", type: 0, author: { id: "300" }, content: " \t\n" },
         ]),
       );
     } else {
@@ -116,9 +117,10 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { id: "9", text: undefined },
       { id: "10", text: undefined },
       { id: "11", text: undefined },
-      { id: "12", text: "hello" },
+      { id: "12", text: "  hello\n" },
       { id: "13", text: undefined },
-      { id: "14", text: "reply" },
+      { id: "14", text: " reply " },
+      { id: "15", text: undefined },
     ]);
     for (const invalidChannel of ["101", undefined]) {
       historyChannel = invalidChannel;
