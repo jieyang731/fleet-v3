@@ -1,12 +1,127 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { DiscordController } from "../src/discord/controller.ts";
+import { recoverDiscordSession, runDiscordSession } from "../src/discord/session.ts";
 import { DiscordState } from "../src/discord/state.ts";
+
+void test("Discord session closes cleanly or requires explicit recovery on an idle executor failure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-discord-session-"));
+  try {
+    const abort = new AbortController();
+    const sent: string[] = [];
+    let shutdown = false;
+    await runDiscordSession({
+      state: DiscordState.open(dir, "200:100"),
+      transport: {
+        newestId: () => Promise.resolve("10"),
+        messagesAfter: () => Promise.resolve([{ id: "11", text: "hello" }]),
+        say: (text) => {
+          sent.push(text);
+          abort.abort();
+          return Promise.resolve();
+        },
+      },
+      startExecutor: () => ({
+        failure: Promise.race<Error>([]),
+        prompt: (text) => Promise.resolve(`reply ${text}`),
+        shutdown: () => {
+          shutdown = true;
+          return Promise.resolve();
+        },
+      }),
+      signal: abort.signal,
+      pollIntervalMs: 10,
+    });
+    assert.deepEqual(sent, ["reply hello"]);
+    assert.equal(shutdown, true);
+    const clean = DiscordState.open(dir, "200:100");
+    assert.deepEqual(clean.read(), { cursor: "11", inFlight: null, sessionActive: false });
+    clean.close();
+
+    let fail: ((error: Error) => void) | undefined;
+    await assert.rejects(
+      runDiscordSession({
+        state: DiscordState.open(dir, "200:100"),
+        transport: {
+          newestId: () => Promise.reject(new Error("unexpected initialization")),
+          messagesAfter: () => {
+            setTimeout(() => fail?.(new Error("Pi exited while idle")), 0);
+            return Promise.resolve([]);
+          },
+          say: () => Promise.reject(new Error("unexpected reply")),
+        },
+        startExecutor: () => ({
+          failure: new Promise((resolve) => {
+            fail = resolve;
+          }),
+          prompt: () => Promise.reject(new Error("unexpected prompt")),
+          shutdown: () => Promise.resolve(),
+        }),
+        signal: new AbortController().signal,
+        pollIntervalMs: 10_000,
+      }),
+      /Pi exited while idle/u,
+    );
+    const recovery = DiscordState.open(dir, "200:100");
+    assert.deepEqual(recovery.read(), { cursor: "11", inFlight: null, sessionActive: true });
+    assert.throws(() => {
+      recoverDiscordSession(recovery, { inFlight: "11", sessionActive: true });
+    });
+    recovery.close();
+    const cli = new URL("../src/bin.ts", import.meta.url).pathname;
+    const common = [cli, "discord-state", "inspect", "--state", dir, "--scope", "200:100"];
+    const inspection = spawnSync(process.execPath, common, { encoding: "utf8" });
+    assert.equal(inspection.status, 0, inspection.stderr);
+    assert.match(inspection.stdout, /sessionActive: true/u);
+    const args = [cli, "discord-state", "recover", "--state", dir, "--scope", "200:100"];
+    const wrong = spawnSync(
+      process.execPath,
+      [...args, "--in-flight", "11", "--session-active", "yes", "--checked-orphans"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(wrong.status, 0);
+    const cleared = spawnSync(
+      process.execPath,
+      [...args, "--in-flight", "none", "--session-active", "yes", "--checked-orphans"],
+      { encoding: "utf8" },
+    );
+    assert.equal(cleared.status, 0, cleared.stderr);
+    assert.match(cleared.stdout, /sessionActive: false/u);
+
+    const stopping = new AbortController();
+    await assert.rejects(
+      runDiscordSession({
+        state: DiscordState.open(dir, "200:100"),
+        transport: {
+          newestId: () => Promise.reject(new Error("unexpected initialization")),
+          messagesAfter: () => {
+            stopping.abort();
+            return Promise.resolve([]);
+          },
+          say: () => Promise.reject(new Error("unexpected reply")),
+        },
+        startExecutor: () => ({
+          failure: Promise.race<Error>([]),
+          prompt: () => Promise.reject(new Error("unexpected prompt")),
+          shutdown: () => Promise.resolve(),
+        }),
+        signal: stopping.signal,
+        pollIntervalMs: 10,
+      }),
+      /controller is stopped/u,
+    );
+    const interrupted = DiscordState.open(dir, "200:100");
+    assert.deepEqual(interrupted.read(), { cursor: "11", inFlight: null, sessionActive: true });
+    interrupted.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 void test("Discord controller retains ownership and requires recovery after a crashed turn", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fleet-discord-"));
@@ -121,7 +236,6 @@ void test("Discord controller retains ownership and requires recovery after a cr
       for (let i = 0; i < 50 && !existsSync(sideEffect); i++) await sleep(100);
       assert.ok(existsSync(sideEffect), "the orphan can outlive its bridge owner");
       recovered.recover("11");
-      recovered.recoverSession();
       recovered.beginSession();
       const resumed = new DiscordController(recovered, transport, (text) => {
         assert.equal(text, "next");

@@ -41,6 +41,8 @@ import {
   createLineWriter,
 } from "./board/wake.ts";
 import { extractMateParents, loadFleetConfig, type FleetConfig } from "./config.ts";
+import { recoverDiscordSession } from "./discord/session.ts";
+import { DiscordState } from "./discord/state.ts";
 import { diagnoseMate, ensureMatesUp, listMates, runMateChat, stopMates } from "./mates.ts";
 import { VERSION } from "./version.ts";
 
@@ -74,6 +76,7 @@ Usage:
   fleet watch [flags]          Stream filtered mate wakes as NDJSON or POST to a webhook
   fleet channel [flags]        Run a stdio Claude Code Channel MCP server for a mate
   fleet events [flags]         Serve an MCP Events wake endpoint (no tools) for ChatGPT Dots
+  fleet discord-state [flags]  Inspect or recover local Discord bridge state
   fleet web [flags]            Serve a standalone Kanban viewport proxying to the Card Server
   fleet init [flags]           Create fleet.yaml from fleet.example.yaml
   fleet setup hooks [flags]    Install or check session-start hooks
@@ -329,6 +332,66 @@ Flags:
   --allow-local-callbacks  Development only: accept http and private-address callback URLs
 Event:
   card.wake                Payload { mate, eventType, summary, cardId?, actor? }; re-read the card with \`fleet view <cardId> --full\``;
+
+const DISCORD_STATE_HELP = `fleet discord-state - inspect or manually recover a local Discord bridge state
+Usage:
+  fleet discord-state inspect --state <directory> --scope <guild:channel>
+  fleet discord-state recover --state <directory> --scope <guild:channel> --in-flight <id|none> --session-active <yes|no> --checked-orphans
+Notes:
+  Stop all bridge activity and inspect and stop any orphan processes before recovery.
+  Confirm the exact markers shown by inspect. Recovery never retries a message.`;
+
+function discordStateCommand(args: readonly string[]) {
+  const parsed = parseStrictFlags(
+    "fleet discord-state",
+    args,
+    {
+      state: { type: "string", required: true },
+      scope: { type: "string", required: true },
+      "in-flight": { type: "string" },
+      "session-active": { type: "string" },
+      "checked-orphans": { type: "boolean" },
+    },
+    DISCORD_STATE_HELP,
+  );
+  const [action] = parsed.positionals;
+  const path = stringFlag(parsed.values, "state");
+  const scope = stringFlag(parsed.values, "scope");
+  const inFlight = stringFlag(parsed.values, "in-flight");
+  const session = stringFlag(parsed.values, "session-active");
+  const checked = boolFlag(parsed.values, "checked-orphans");
+  if (
+    parsed.positionals.length !== 1 ||
+    path === undefined ||
+    scope === undefined ||
+    !path ||
+    !scope
+  )
+    throw new AxiError("Invalid Discord state arguments", "VALIDATION_ERROR", [DISCORD_STATE_HELP]);
+  if (action === "inspect" && (inFlight !== undefined || session !== undefined || checked))
+    throw new AxiError("Recovery flags require recover", "VALIDATION_ERROR", [DISCORD_STATE_HELP]);
+  if (
+    action !== "inspect" &&
+    (action !== "recover" ||
+      inFlight === undefined ||
+      (session !== "yes" && session !== "no") ||
+      !checked)
+  )
+    throw new AxiError("Recovery requires exact markers and an orphan check", "VALIDATION_ERROR", [
+      DISCORD_STATE_HELP,
+    ]);
+  const state = DiscordState.open(path, scope);
+  try {
+    if (action === "recover")
+      recoverDiscordSession(state, {
+        inFlight: inFlight === "none" ? null : (inFlight ?? null),
+        sessionActive: session === "yes",
+      });
+    return { discordState: state.read() };
+  } finally {
+    state.close();
+  }
+}
 
 const CHAT_HELP = `fleet chat - launch 1stmate (or any configured mate) interactively in this terminal
 Usage:
@@ -693,6 +756,7 @@ export async function runFleetCli(options: RunFleetCliOptions = {}): Promise<voi
       if (cmd === "events") return EVENTS_HELP;
       if (cmd === "chat") return CHAT_HELP;
       if (cmd === "doctor") return DOCTOR_HELP;
+      if (cmd === "discord-state") return DISCORD_STATE_HELP;
       return COMMAND_HELP[cmd];
     },
     resolveContext: ({ command }) => {
@@ -735,6 +799,7 @@ export async function runFleetCli(options: RunFleetCliOptions = {}): Promise<voi
       watch: watchCommand,
       channel: channelCommand,
       events: eventsCommand,
+      "discord-state": discordStateCommand,
       web: webCommand,
     },
   });
