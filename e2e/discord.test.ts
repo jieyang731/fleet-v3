@@ -11,6 +11,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
   let webhookId: string | null = "500";
   let historyChannel: string | undefined = "100";
   let messageRequests = 0;
+  let emptyHistory = false;
   let sent: unknown;
   const server = createServer((request, response) => {
     assert.equal(request.headers.authorization, "Bot test-token");
@@ -37,8 +38,21 @@ void test("Discord transport validates the channel, filters inbound messages, an
       response.end(JSON.stringify([{ id: "14", channel_id: historyChannel }]));
     } else if (
       request.method === "GET" &&
+      request.url === "/channels/100/messages?after=0&limit=10"
+    ) {
+      response.end(JSON.stringify([]));
+    } else if (
+      request.method === "GET" &&
       request.url === "/channels/100/messages?after=8&limit=10"
     ) {
+      if (emptyHistory) {
+        response.end(
+          JSON.stringify([
+            { id: "0", channel_id: "100", type: 0, author: { id: "300" }, content: "zero" },
+          ]),
+        );
+        return;
+      }
       response.end(
         JSON.stringify([
           { id: "12", channel_id: "100", type: 0, author: { id: "300" }, content: " hello " },
@@ -82,6 +96,17 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { token: "test-token", channel: "100", guild: "200", allowed: new Set(["300"]) },
       `http://127.0.0.1:${String(address.port)}`,
     );
+    for (const config of [
+      { token: "test-token", channel: "0", guild: "200", allowed: new Set(["300"]) },
+      { token: "test-token", channel: "100", guild: "0", allowed: new Set(["300"]) },
+      { token: "test-token", channel: "100", guild: "200", allowed: new Set(["0"]) },
+    ])
+      assert.throws(() => new DiscordTransport(config), { name: "ZodError" });
+    assert.deepEqual(await discord.messagesAfter("0"), []);
+    emptyHistory = true;
+    await assert.rejects(discord.messagesAfter("8"), { name: "ZodError" });
+    emptyHistory = false;
+    messageRequests = 0;
     guild = "201";
     await assert.rejects(discord.newestId(), /does not match configured guild and channel/u);
     assert.equal(messageRequests, 0);
@@ -110,6 +135,7 @@ void test("Discord transport validates the channel, filters inbound messages, an
       { id: "13" },
       { channel_id: "100" },
       { id: "invalid", channel_id: "100" },
+      { id: "0", channel_id: "100" },
       { id: "18446744073709551616", channel_id: "100" },
       { id: "13", channel_id: "101" },
     ]) {
