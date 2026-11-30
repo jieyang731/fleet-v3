@@ -1,0 +1,96 @@
+import { z } from "zod";
+
+const snowflake = z.string().regex(/^\d{1,25}$/u);
+const messageSchema = z.object({
+  id: snowflake,
+  content: z.string(),
+  author: z.object({ id: snowflake, bot: z.boolean().optional() }),
+  webhook_id: snowflake.nullish(),
+});
+
+export interface DiscordMessage {
+  readonly id: string;
+  readonly text: string | undefined;
+}
+
+export interface DiscordConfig {
+  readonly token: string;
+  readonly channel: string;
+  readonly guild: string;
+  readonly allowed: ReadonlySet<string>;
+}
+
+export class DiscordTransport {
+  private readonly config: DiscordConfig;
+  private readonly base: string;
+
+  public constructor(config: DiscordConfig, base = "https://discord.com/api/v10") {
+    snowflake.parse(config.channel);
+    snowflake.parse(config.guild);
+    if (config.token.trim() === "" || config.allowed.size === 0)
+      throw new Error("Discord token and user allowlist are required");
+    for (const id of config.allowed) snowflake.parse(id);
+    this.config = config;
+    this.base = base;
+  }
+
+  private async request(path: string, body?: unknown): Promise<unknown> {
+    const headers: Record<string, string> = { Authorization: `Bot ${this.config.token}` };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(`${this.base}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok)
+      throw new Error(`Discord request failed with HTTP ${String(response.status)}`);
+    if (response.status === 204) return undefined;
+    const result: unknown = await response.json();
+    return result;
+  }
+
+  public async validateChannel(): Promise<void> {
+    const channel = z
+      .object({ id: snowflake, guild_id: snowflake, type: z.literal(0) })
+      .parse(await this.request(`/channels/${this.config.channel}`));
+    if (channel.id !== this.config.channel || channel.guild_id !== this.config.guild)
+      throw new Error("Discord channel does not match configured guild and channel");
+  }
+
+  public async newestId(): Promise<string> {
+    const messages = z
+      .array(z.object({ id: snowflake }))
+      .max(1)
+      .parse(await this.request(`/channels/${this.config.channel}/messages?limit=1`));
+    return messages[0]?.id ?? "0";
+  }
+
+  public async messagesAfter(cursor: string): Promise<DiscordMessage[]> {
+    snowflake.parse(cursor);
+    const messages = z
+      .array(messageSchema)
+      .parse(
+        await this.request(`/channels/${this.config.channel}/messages?after=${cursor}&limit=10`),
+      );
+    return messages
+      .map((message) => ({
+        id: message.id,
+        text:
+          message.author.bot !== true &&
+          (message.webhook_id === null || message.webhook_id === undefined) &&
+          this.config.allowed.has(message.author.id) &&
+          message.content.trim() !== ""
+            ? message.content.trim()
+            : undefined,
+      }))
+      .toSorted((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0));
+  }
+
+  public async say(text: string): Promise<void> {
+    await this.request(`/channels/${this.config.channel}/messages`, {
+      content: text,
+      allowed_mentions: { parse: [] },
+    });
+  }
+}
