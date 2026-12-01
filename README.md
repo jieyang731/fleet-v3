@@ -40,3 +40,5 @@ The runner reaps stale panes at start, after every claim, and on each idle poll.
    - **Grok Bot / Muse / webhook bots:** set `mode: external` on the mate in `fleet.yaml`. Fleet routes cards to it by name as usual but does not launch it. Forward its wakes with `fleet watch --mate <name> --webhook <url>` (or omit `--webhook` for NDJSON stdout). The bot acts through the `fleet` CLI; see [EXTERNAL_BOT.md](EXTERNAL_BOT.md).
    - **ChatGPT Dots:** set `mode: external` the same way, run `fleet events --mate <name>` behind a public HTTPS tunnel so the Dot is woken through MCP Events, and let the Dot act through the `fleet` CLI on a computer connected to it; see [EXTERNAL_BOT.md](EXTERNAL_BOT.md).
 3. Run `fleet` (no args) for a live TOON overview of counts, advertised hosts, and open cards.
+
+For cards using `no-mistakes` delivery, the card thread labels verification results `no-mistakes verification`. Use `fleet doctor` to check Fleet runtime connectivity.

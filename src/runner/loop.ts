@@ -240,7 +240,7 @@ async function handleVerification(params: {
       epoch: params.claim.epoch,
       token: params.claim.token,
       outcome: "needs_mate",
-      summary: `Verification stopped at round ${String(verified.rounds)}/${String(params.config.maxReviewRounds)}: ${verified.reason}\n\n${verified.output.slice(-1500)}`,
+      summary: `no-mistakes verification stopped at round ${String(verified.rounds)}/${String(params.config.maxReviewRounds)}: ${verified.reason}\n\n${verified.output.slice(-1500)}`,
       actor: runnerActor(params.config.host),
     });
     return { ok: false, message: verified.reason };
@@ -249,7 +249,7 @@ async function handleVerification(params: {
   await params.client.postEntry(cardId, {
     epoch: params.claim.epoch,
     token: params.claim.workerToken,
-    text: `Verification passed in ${String(verified.rounds)} round(s).`,
+    text: `no-mistakes verification passed in ${String(verified.rounds)} round(s).`,
     by: runnerActor(params.config.host),
     internal: true,
     kind: "status",
