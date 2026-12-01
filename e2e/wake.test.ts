@@ -99,6 +99,18 @@ void test("fleet watch streams filtered NDJSON wakes and rejects invalid flags",
   const server = await startServerWithStaleCard("Stale seed card");
 
   try {
+    const page = await server.client.listCards();
+    const stale = page.cards[0];
+    assert.ok(stale);
+    await server.client.postEntry(stale.id, {
+      by: "cleo",
+      text: "Recorded public blocker context",
+    });
+    await server.client.postEntry(stale.id, {
+      by: "cleo",
+      text: "Recorded internal blocker context",
+      internal: true,
+    });
     const missingMate = await runBinOnce(["watch"], { BOARD_URL: server.url }, ["FLEET_MATE"]);
     assert.equal(missingMate.exitCode, 2);
     assert.match(missingMate.output, /FLEET_MATE|--mate/u);
@@ -166,7 +178,15 @@ void test("fleet watch streams filtered NDJSON wakes and rejects invalid flags",
     try {
       await waitFor(() => received.length > 0);
       assert.equal(strField(received[0], "eventType"), "chase.due");
-      assert.match(strField(received[0], "notice"), /Stale seed card/u);
+      const chaseNotice = strField(received[0], "notice");
+      assert.match(chaseNotice, /Stale seed card/u);
+      assert.match(chaseNotice, /recorded blockers/u);
+      assert.match(chaseNotice, /assess ownership and new information/u);
+      assert.match(
+        chaseNotice,
+        /Do not repeat unchanged status updates solely because of a chase/u,
+      );
+      assert.doesNotMatch(chaseNotice, /Recorded (public|internal) blocker context/u);
 
       const card = await server.client.createCard({
         mate: "cleo",

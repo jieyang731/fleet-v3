@@ -68,7 +68,7 @@ function formatChaseNotice(event: BoardEvent): string | undefined {
   const captainHint = parsed.data.cards.some((card) => card.heldBy === "captain")
     ? "\nCards held by the captain: if the captain's question is resolved or its PR merged, close it with `fleet close <id> --result`; otherwise snooze the reminder with `fleet snooze <id> --for 2h` (2h maximum)."
     : "";
-  return `[fleet] Cards needing attention:\n${lines.join("\n")}\nReview each with \`fleet view <id> --full\` and close, queue, snooze, hand off, or escalate.${captainHint}`;
+  return `[fleet] Cards needing attention:\n${lines.join("\n")}\nReview each with \`fleet view <id> --full\`, including recorded blockers, and assess ownership and new information. Close, queue, snooze, hand off, or escalate as appropriate. Do not repeat unchanged status updates solely because of a chase.${captainHint}`;
 }
 
 async function mergedPullRequestNotice(
