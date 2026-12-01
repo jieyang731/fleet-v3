@@ -28,7 +28,7 @@ Functionally they are identical: same server model, same `fleet` CLI, same SSE s
 Mates operate like dedicated domain engineers (FDEs): they own their domain directly, handle fast investigations, runtime operations, and small bounded edits inline when interactive speed wins, and reach for `fleet-runner` optionally whenever they want parallel branches, isolated clean worktrees, heavy 4-round `no-mistakes` loops, or remote host execution.
 Every mate sees and manages only its own subtree (and cards held by it), delegates to direct child mates or spawns workers for itself through the single `fleet dispatch` command, and never reaches behind a child mate's back to spawn workers in its domain.
 
-Workers are not mates. Workers are ephemeral, isolated, single-card executors launched by `fleet-runner` in clean git worktrees (or containers) and torn down when the run ends.
+Workers are not mates. Workers are ephemeral, isolated, single-card executors launched by `fleet-runner` in clean Git worktrees or containers. See [worker resource ownership](README.md#worker-resource-ownership) for checkout and scratch cleanup.
 
 ## Explicit card ownership (the ball)
 

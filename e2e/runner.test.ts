@@ -270,7 +270,7 @@ void test("syncs a managed clone to the origin default before each worker and le
       .filter((line) => line.length > 0);
     assert.deepEqual(repoBranches, [receipt.branch], "git holds exactly the advertised branch");
     assert.equal(receipt.worktree, join(projectRoot, "worktrees", receipt.branch));
-    assert.equal(existsSync(receipt.worktree), false);
+    assert.equal(existsSync(receipt.worktree), true);
 
     const thread = await client.getThread(card.id);
     assert.equal(thread.card.state, "done");
@@ -775,6 +775,7 @@ void test("kills entire worker process group on idle timeout leaving no orphan g
       const fs = require("node:fs");
       const grand = spawn("sleep", ["60"], { stdio: "ignore" });
       fs.writeFileSync(${JSON.stringify(childPidFile)}, String(grand.pid));
+      fs.writeFileSync(process.env.TMPDIR + "/timeout-data", "retained");
       setInterval(() => {}, 10000);
     `;
 
@@ -794,6 +795,15 @@ void test("kills entire worker process group on idle timeout leaving no orphan g
     const thread = await client.getThread(card.id);
     assert.equal(thread.card.state, "held");
     assert.equal(thread.card.holder, "cleo");
+    const scratch = listed(join(root, "projects", "demo", "tmp"));
+    assert.equal(scratch.length, 1);
+    const scratchName = scratch[0];
+    assert.ok(scratchName !== undefined);
+    assert.equal(
+      readFileSync(join(root, "projects", "demo", "tmp", scratchName, "timeout-data"), "utf8"),
+      "retained",
+    );
+    assert.ok(thread.entries.some((entry) => entry.text.includes("retained the checkout")));
 
     const grandchildPid = Number(readFileSync(childPidFile, "utf8").trim());
     assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
@@ -1020,6 +1030,14 @@ void test("runs workers inside live herdr panes in an isolated session, closing 
     const receipt = HerdrReceiptSchema.parse(JSON.parse(readFileSync(receiptPath, "utf8")));
     assert.equal(receipt.card, okCard.id);
     assert.equal(receipt.tty, true, "herdr pane must provide a live TTY");
+    const retainedScratch = listed(join(root, "projects", "demo", "tmp"));
+    assert.equal(retainedScratch.length, 1);
+    const scratchName = retainedScratch[0];
+    assert.ok(scratchName !== undefined);
+    assert.equal(
+      existsSync(join(root, "projects", "demo", "tmp", scratchName, "fleet-pane-spec.json")),
+      false,
+    );
 
     const panesAfterSuccess = HerdrPaneListSchema.parse(JSON.parse(herdrExec("pane", "list")));
     assert.equal(
@@ -1158,6 +1176,27 @@ void test("a worker executable that cannot start hands the card back to its mate
   const { client } = server;
 
   try {
+    const bootstrapCard = await client.createCard({
+      mate: "cleo",
+      title: "Worker bootstrap is missing",
+      host: "test-host",
+      project: "demo",
+      delivery: "direct-pr",
+    });
+    const bootstrapConfig = makeConfig(root, repoDir, {
+      repos: {
+        demo: {
+          remote: repoDir,
+          delivery: "direct-pr",
+          bootstrap: join(root, "missing-bootstrap.sh"),
+        },
+      },
+    });
+    await runLoop(client, bootstrapConfig, { once: true });
+    const bootstrapThread = await client.getThread(bootstrapCard.id);
+    assert.equal(bootstrapThread.card.state, "held");
+    assert.deepEqual(listed(join(root, "projects", "demo", "tmp")), []);
+
     const card = await client.createCard({
       mate: "cleo",
       title: "Worker binary is missing",
@@ -1183,6 +1222,73 @@ void test("a worker executable that cannot start hands the card back to its mate
       thread.entries.some((entry) => /failed before the worker could finish/u.test(entry.text)),
     );
   } finally {
+    await server.stop();
+  }
+});
+
+void test("retains resources used by a detached service without killing unrelated processes", async () => {
+  const root = makeTempDir("fleet-v3-service-");
+  const repoDir = initGitRepo(root);
+  const receipt = join(root, "service.json");
+  const server = await startTestServer();
+  const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  let servicePid: number | undefined;
+  try {
+    const card = await server.client.createCard({
+      mate: "cleo",
+      title: "Leave a detached synthetic service",
+      host: "test-host",
+      project: "demo",
+      delivery: "direct-pr",
+    });
+    const worker = `
+      const fs = require("node:fs");
+      const { spawn } = require("node:child_process");
+      const data = process.env.TMPDIR + "/data";
+      fs.writeFileSync(data, "service data");
+      const script = 'const fs = require("node:fs"); fs.writeFileSync(process.argv[1], "ready"); setInterval(() => {}, 1000)';
+      const child = spawn(process.execPath, ["-e", script, data + ".ready"], { detached: true, stdio: "ignore", cwd: process.env.FLEET_WORKTREE });
+      child.unref();
+      fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ pid: child.pid, data, worktree: process.env.FLEET_WORKTREE, tmp: process.env.TMPDIR }));
+    `;
+    const config = makeConfig(root, repoDir, {
+      spawn: {
+        mode: "local",
+        viewport: "headless",
+        direnv: false,
+        command: ["node", "-e", worker],
+      },
+    });
+    await runLoop(server.client, config, { once: true });
+    const result = z
+      .object({ pid: z.number(), data: z.string(), worktree: z.string(), tmp: z.string() })
+      .parse(JSON.parse(readFileSync(receipt, "utf8")));
+    servicePid = result.pid;
+    assert.ok(await waitFor(() => existsSync(`${result.data}.ready`), 5000));
+    assert.equal(readFileSync(result.data, "utf8"), "service data");
+    assert.ok(existsSync(result.worktree));
+    assert.doesNotThrow(() => process.kill(result.pid, 0));
+    assert.ok(unrelated.pid !== undefined);
+    const unrelatedPid = unrelated.pid;
+    assert.doesNotThrow(() => process.kill(unrelatedPid, 0));
+    const thread = await server.client.getThread(card.id);
+    assert.equal(thread.card.state, "done");
+    assert.ok(thread.entries.every((entry) => !entry.text.includes(result.tmp)));
+    assert.ok(
+      thread.entries.some(
+        (entry) => entry.text.includes(result.worktree) && entry.text.includes("retained"),
+      ),
+    );
+  } finally {
+    if (servicePid === undefined && existsSync(receipt)) {
+      servicePid = z
+        .object({ pid: z.number() })
+        .parse(JSON.parse(readFileSync(receipt, "utf8"))).pid;
+    }
+    if (servicePid !== undefined) process.kill(servicePid, "SIGKILL");
+    unrelated.kill("SIGKILL");
     await server.stop();
   }
 });
@@ -1372,7 +1478,7 @@ void test("a checkout whose post-checkout hook fails leaves no worktree, scratch
   }
 });
 
-void test("a checkout Git refuses to remove is reported with its path, after a failed setup and after a finished claim", async () => {
+void test("a checkout Git refuses to remove is reported with its path after a failed setup", async () => {
   const hookRoot = makeTempDir("fleet-v3-untracked-hook-");
   const hookRepo = initGitRepo(hookRoot);
   const checkout = managedRepo(hookRoot, hookRepo);
@@ -1401,45 +1507,6 @@ void test("a checkout Git refuses to remove is reported with its path, after a f
     );
   } finally {
     await setupBoard.stop();
-  }
-
-  const lockRoot = makeTempDir("fleet-v3-locked-checkout-");
-  const lockRepo = initGitRepo(lockRoot);
-  const lockBoard = await startTestServer();
-  try {
-    const card = await lockBoard.client.createCard({
-      mate: "cleo",
-      title: "Worker locks its checkout",
-      host: "test-host",
-      project: "demo",
-      delivery: "direct-pr",
-    });
-    const lockWorker =
-      'const wt = process.env.FLEET_WORKTREE; require("node:child_process").execFileSync("git", ["-C", wt, "worktree", "lock", wt]);';
-    await runLoop(
-      lockBoard.client,
-      makeConfig(lockRoot, lockRepo, {
-        spawn: {
-          mode: "local",
-          viewport: "headless",
-          direnv: false,
-          command: ["node", "-e", lockWorker],
-        },
-      }),
-      { once: true },
-    );
-    assert.equal(await cardField(lockBoard.client, card.id, "state"), "done");
-    const { entries } = await lockBoard.client.getThread(card.id);
-    assert.ok(
-      entries.some(
-        (entry) =>
-          entry.text.includes("could not clean up the checkout") &&
-          entry.text.includes("left the checkout at"),
-      ),
-      "teardown failure is reported on the card after the claim finished",
-    );
-  } finally {
-    await lockBoard.stop();
   }
 });
 

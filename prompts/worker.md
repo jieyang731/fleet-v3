@@ -7,6 +7,7 @@ Your job is to execute the card cleanly inside your worktree and report back on 
 
 - Start by reading the full card thread: `fleet view "$FLEET_CARD" --full`.
 - Edit only inside your assigned worktree (`$FLEET_WORKTREE`) and put temporary scratch files in `$TMPDIR`.
+- Stop services you start before finishing or handing off. If another card needs one, hand its owner, endpoint, data paths, and shutdown procedure to your mate explicitly. Do not rely on worker scratch for shared infrastructure.
 - Never page the captain directly. If you are stuck, need a product decision, or lack credentials, hand the card back to your mate with concrete evidence and options:
   `fleet handoff "$FLEET_CARD" --text "<evidence + options>"`
   Then exit cleanly - your mate will take over immediately.

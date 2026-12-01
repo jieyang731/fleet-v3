@@ -97,6 +97,7 @@ function runWorkerProcess(params: {
   readonly promptPath: string;
   readonly workerEnv: Record<string, string>;
   readonly signal: AbortSignal;
+  readonly onDispatch: () => void;
 }): Promise<SpawnResult> {
   const containerMode = params.config.spawn.mode === "local" ? undefined : params.config.spawn.mode;
   const containerName =
@@ -126,6 +127,7 @@ function runWorkerProcess(params: {
       argv,
       cwd: params.workspace.worktreePath,
       tmpDir: params.workspace.tmpDir,
+      onDispatch: params.onDispatch,
       env,
       idleTimeoutMs: params.config.idleTimeoutSeconds * 1000,
       maxWallMs: params.config.maxWallSeconds * 1000,
@@ -134,6 +136,7 @@ function runWorkerProcess(params: {
     });
   }
 
+  params.onDispatch();
   return runIsolatedCommand({
     argv,
     cwd: params.workspace.worktreePath,
@@ -299,7 +302,26 @@ async function teardownWorkspace(
   config: RunnerConfig,
   cardId: string,
   workspace: TaskWorkspace,
+  launched: boolean,
 ): Promise<void> {
+  if (launched) {
+    workspace.reservation.close();
+    const message = `Runner ${config.host} retained the checkout at ${workspace.worktreePath} and its scratch directory. Stop any services using them before manual cleanup.`;
+    process.stderr.write(
+      `Runner ${config.host} retained scratch for card #${cardId} at ${workspace.tmpDir}.\n`,
+    );
+    try {
+      await client.postEntry(cardId, {
+        text: message,
+        by: runnerActor(config.host),
+        internal: true,
+        kind: "status",
+      });
+    } catch {
+      process.stderr.write(`${message}\n`);
+    }
+    return;
+  }
   try {
     await cleanupWorkspace(workspace);
   } catch (cleanupError) {
@@ -370,6 +392,7 @@ async function runClaim(
   const herdrConfig = resolveHerdrConfig(config.spawn);
   let pane: HerdrPaneHandle | undefined;
   let preparedWorkspace: TaskWorkspace | undefined;
+  let launched = false;
   let failed = false;
   let finalPaneMessage = `Completed on ${config.host}`;
 
@@ -420,6 +443,9 @@ async function runClaim(
       promptPath,
       workerEnv,
       signal: controller.signal,
+      onDispatch: () => {
+        launched = true;
+      },
     });
 
     const outcome = await handleRunOutcome({ client, config, claim, run, leaseLost });
@@ -469,7 +495,7 @@ async function runClaim(
       }
     } finally {
       if (preparedWorkspace !== undefined) {
-        await teardownWorkspace(client, config, cardId, preparedWorkspace);
+        await teardownWorkspace(client, config, cardId, preparedWorkspace, launched);
       }
     }
   }

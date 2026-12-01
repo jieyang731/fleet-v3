@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { HerdrConfig, KeepPanePolicy, SpawnMode } from "../config.ts";
@@ -52,10 +52,11 @@ export interface HerdrPaneHandle {
 }
 
 const PANE_WRAPPER_SCRIPT = `import { spawn } from "node:child_process";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 
 const specPath = process.argv[2];
 const spec = JSON.parse(readFileSync(specPath, "utf8"));
+unlinkSync(specPath);
 
 const child = spawn(spec.argv[0], spec.argv.slice(1), {
   cwd: spec.cwd,
@@ -277,6 +278,7 @@ export async function runCommandInHerdrPane(
     readonly argv: readonly string[];
     readonly cwd: string;
     readonly tmpDir: string;
+    readonly onDispatch: () => void;
     readonly env: Record<string, string | undefined>;
     readonly idleTimeoutMs: number;
     readonly maxWallMs: number;
@@ -301,23 +303,8 @@ export async function runCommandInHerdrPane(
     if (value !== undefined) definedEnv[key] = value;
   }
 
-  writeFileSync(scriptPath, PANE_WRAPPER_SCRIPT, "utf8");
-  writeFileSync(
-    specPath,
-    JSON.stringify({
-      argv: options.argv,
-      cwd: options.cwd,
-      env: definedEnv,
-      pidFile,
-      exitFile,
-    }),
-    "utf8",
-  );
-
-  const launchCmd = `${shellQuoteSingle(process.execPath)} ${shellQuoteSingle(scriptPath)} ${shellQuoteSingle(specPath)}`;
-  await runHerdr(handle.session, ["pane", "run", handle.paneId, launchCmd]);
-
-  return new Promise((resolve) => {
+  type PaneOutcome = Omit<SpawnResult, "outputTail">;
+  const monitor = (resolve: (result: PaneOutcome) => void): void => {
     let settled = false;
     let timedOut: "idle" | "wall" | null = null;
     let aborted = false;
@@ -345,22 +332,18 @@ export async function runCommandInHerdrPane(
       }
     };
 
-    const finishWith = async (
-      exitCode: number | null,
-      signal: NodeJS.Signals | null,
-    ): Promise<void> => {
+    const finishWith = (exitCode: number | null, signal: NodeJS.Signals | null): void => {
       if (settled) return;
       settled = true;
       cleanup();
-      const tail = await readPaneTail(handle);
-      resolve({ exitCode, signal, timedOut, aborted, outputTail: tail.slice(-8192) });
+      resolve({ exitCode, signal, timedOut, aborted });
     };
 
     const checkExit = (): void => {
       if (settled) return;
       const receipt = readExitReceipt(exitFile);
       if (receipt !== null) {
-        void finishWith(receipt.exitCode, receipt.signal);
+        finishWith(receipt.exitCode, receipt.signal);
       }
     };
 
@@ -377,7 +360,7 @@ export async function runCommandInHerdrPane(
       }, 2000);
       resources.killTimer.unref();
       resources.settleTimer = setTimeout(() => {
-        void finishWith(null, "SIGKILL");
+        finishWith(null, "SIGKILL");
       }, 3500);
       resources.settleTimer.unref();
     };
@@ -430,5 +413,30 @@ export async function runCommandInHerdrPane(
     resources.wallTimer.unref();
 
     checkExit();
-  });
+  };
+
+  let outcome: PaneOutcome;
+  try {
+    writeFileSync(scriptPath, PANE_WRAPPER_SCRIPT, "utf8");
+    writeFileSync(
+      specPath,
+      JSON.stringify({
+        argv: options.argv,
+        cwd: options.cwd,
+        env: definedEnv,
+        pidFile,
+        exitFile,
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+
+    const launchCmd = `${shellQuoteSingle(process.execPath)} ${shellQuoteSingle(scriptPath)} ${shellQuoteSingle(specPath)}`;
+    options.onDispatch();
+    await runHerdr(handle.session, ["pane", "run", handle.paneId, launchCmd]);
+    outcome = await new Promise(monitor);
+  } finally {
+    rmSync(specPath, { force: true });
+  }
+  const tail = await readPaneTail(handle);
+  return { ...outcome, outputTail: tail.slice(-8192) };
 }
